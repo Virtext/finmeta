@@ -207,3 +207,120 @@ def test_metadata_can_be_switched_off(tmp_path):
     res, findings = _run(jf, tmp_path,
                          settings=ScanSettings(checks={"metadata": False}))
     assert [f for f in findings if f.group == "metadata"] == []
+
+
+# ---------------------------------------------------------------------------
+# 2026-11-28: a locked movie never re-reads its NFO -- if the value is already
+# in Finmeta's own movie.nfo, the fix is a re-read, not another apply.
+# ---------------------------------------------------------------------------
+
+def _rated_nfo(folder, *, rating=True, finmeta=True):
+    from finmeta.engine.nfo import movie_nfo
+    folder.mkdir(parents=True, exist_ok=True)
+    data = {"title": "Alpha", "release_date": "1999-01-01"}
+    if rating:
+        data["release_dates"] = {"results": [
+            {"iso_3166_1": "US", "release_dates": [{"certification": "PG"}]}]}
+    body = movie_nfo(data, 603)
+    if not finmeta:   # Radarr/Jellyfin write standalone="yes"
+        body = body.replace(b"?>", b' standalone="yes"?>', 1)
+    (folder / "movie.nfo").write_bytes(body)
+    return folder
+
+
+def test_locked_movie_with_value_in_its_own_nfo_is_a_reread(tmp_path):
+    d = _rated_nfo(tmp_path / "Alpha")
+    item = _full(OfficialRating=None, LockData=True)
+    [f] = check_metadata_fields([item], library="M", writes_nfo=True, bases={item.id: d})
+    assert f.check_code == "metadata.missing_fields"
+    assert f.fix_kind == "refresh_item"
+    assert f.detail["reread_nfo"] == str(d / "movie.nfo")
+    assert f.detail["fields"] == ["official_rating"]
+
+
+def test_unlocked_movie_with_value_in_its_own_nfo_is_a_reread_too(tmp_path):
+    # 2026-11-29: an unlocked movie missed its re-read too; apply would write nothing.
+    d = _rated_nfo(tmp_path / "Alpha")
+    item = _full(OfficialRating=None, LockData=False)
+    [f] = check_metadata_fields([item], library="M", writes_nfo=True, bases={item.id: d})
+    assert f.fix_kind == "refresh_item"
+    assert f.detail["reread_nfo"] == str(d / "movie.nfo")
+
+
+def test_reread_only_when_owned_and_value_present(tmp_path):
+    cases = [
+        (_rated_nfo(tmp_path / "b", rating=False), True),      # NFO lacks it: apply may fetch it
+        (_rated_nfo(tmp_path / "c", finmeta=False), True),     # not our NFO / not our lock
+        (tmp_path / "missing", True),                          # no NFO at all
+    ]
+    for folder, locked in cases:
+        item = _full(OfficialRating=None, LockData=locked)
+        [f] = check_metadata_fields([item], library="M", writes_nfo=True,
+                                    bases={item.id: folder})
+        assert f.fix_kind == "apply_item", folder
+        assert "reread_nfo" not in f.detail
+
+
+# ---------------------------------------------------------------------------
+# 2026-11-29: a field TMDb itself lacks is "no source", not an apply that
+# writes the same gap. Cache only -- a tier-1 scan never calls TMDb.
+# ---------------------------------------------------------------------------
+
+def _cached(tmp_path, kind, tmdb_id, body, language="en-US"):
+    """Fill the cache the way an apply does: the real client, one mocked GET."""
+    import httpx
+    import respx
+    from finmeta.sources import TmdbClient
+    from finmeta.sources.cache import SqliteCache
+    path = tmp_path / "cache.db"
+    with respx.mock:
+        respx.get(f"https://api.themoviedb.org/3/{kind}/{tmdb_id}").mock(
+            return_value=httpx.Response(200, json={"id": tmdb_id, **body}))
+        with TmdbClient(api_key="K", min_interval=0.0, cache_path=str(path)) as c:
+            (c.movie_details if kind == "movie" else c.tv_details)(tmdb_id, language=language)
+    return SqliteCache(path)
+
+
+def _no_studio_or_rating():
+    return {"title": "Alpha", "release_date": "1999-01-01", "genres": [{"name": "Drama"}],
+            "production_companies": [], "release_dates": {"results": []}}
+
+
+def test_field_tmdb_lacks_is_no_source(tmp_path):
+    cache = _cached(tmp_path, "movie", 603, _no_studio_or_rating())
+    item = _full(Studios=[], OfficialRating=None)
+    [f] = check_metadata_fields([item], library="M", writes_nfo=True,
+                                tmdb_cache=cache, language="en-US")
+    assert f.fix_kind == "external"
+    assert f.detail["no_source"] is True
+    assert f.detail["fields"] == ["studios", "official_rating"]
+    assert "studio, age rating" in f.detail["note"]
+
+
+def test_series_rating_tmdb_lacks_is_no_source(tmp_path):
+    cache = _cached(tmp_path, "tv", 603, {"name": "Alpha", "content_ratings": {"results": []}})
+    item = _full(Type="Series", OfficialRating=None)
+    [f] = check_metadata_fields([item], library="T", writes_nfo=True,
+                                tmdb_cache=cache, language="en-US")
+    assert f.fix_kind == "external" and f.detail["no_source"] is True
+
+
+def test_apply_stays_when_tmdb_has_one_field_or_nothing_is_cached(tmp_path):
+    has_rating = {**_no_studio_or_rating(), "release_dates": {"results": [
+        {"iso_3166_1": "GB", "release_dates": [{"certification": "15"}]}]}}
+    cache = _cached(tmp_path, "movie", 603, has_rating)
+    cases = [
+        (_full(Studios=[], OfficialRating=None), "en-US"),            # TMDb has the rating
+        (_full(Studios=[], ProviderIds={"Tmdb": "999"}), "en-US"),    # not cached: unknown
+        (_full(Studios=[], ProviderIds={"Imdb": "tt1"}), "en-US"),    # no TMDb id
+        (_full(Studios=[]), "de-DE"),                                 # other language, other entry
+    ]
+    for item, lang in cases:
+        [f] = check_metadata_fields([item], library="M", writes_nfo=True,
+                                    tmdb_cache=cache, language=lang)
+        assert f.fix_kind == "apply_item", item.provider_ids
+        assert "no_source" not in f.detail
+    # A library that writes no NFO keeps its plain external fix.
+    [f] = check_metadata_fields([_full(Studios=[])], library="M", writes_nfo=False,
+                                tmdb_cache=cache, language="en-US")
+    assert f.fix_kind == "external" and "no_source" not in f.detail

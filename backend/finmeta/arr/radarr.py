@@ -1,7 +1,8 @@
-"""Read-only Radarr v3 client (S9f1a).
+"""Radarr v3 client (S9f1a).
 
-GET only, ``X-Api-Key`` header. Exposes system status, the movie list and the
-calendar. Never sends POST/PUT/DELETE — see :class:`finmeta.arr.base.ArrClient`.
+``X-Api-Key`` header. Exposes system status, the movie list and the
+calendar, all GET. The one write (image writing on/off) is in
+:class:`finmeta.arr.base.ArrClient`.
 """
 from __future__ import annotations
 
@@ -27,11 +28,56 @@ def _movie_view(m: Dict[str, Any]) -> Dict[str, Any]:
 
 class RadarrClient(ArrClient):
     app = "radarr"
+    image_fields = ("movieImages",)
 
     def movies(self) -> List[Dict[str, Any]]:
         """``GET /api/v3/movie`` — one row per movie."""
         data = self._get("/api/v3/movie") or []
         return [_movie_view(m) for m in data]
+
+    def movie_by_tmdb(self, tmdb_id: int) -> Optional[Dict[str, Any]]:
+        """``GET /api/v3/movie?tmdbId=`` -- the raw movie (with ``path`` and
+        ``movieFile``) or None. Raw on purpose: S15 needs movieFile's name+size."""
+        data = self._get("/api/v3/movie", params={"tmdbId": tmdb_id}) or []
+        return data[0] if data else None
+
+    def movie(self, movie_id: int) -> Dict[str, Any]:
+        """``GET /api/v3/movie/{id}`` -- raw, with ``movieFile``."""
+        return self._get(f"/api/v3/movie/{movie_id}") or {}
+
+    # -- S15 duplicate handover (the only writes, see arr/base.py) ----------
+    def rescan_movie(self, movie_id: int) -> Dict[str, Any]:
+        return self._post("/api/v3/command", {"name": "RescanMovie", "movieId": movie_id}) or {}
+
+    def manual_import_candidates(self, folder: str, movie_id: int) -> List[Dict[str, Any]]:
+        """``GET /api/v3/manualimport`` -- what Radarr would import from ``folder``
+        (a path in Radarr's own namespace) for this movie."""
+        return self._get("/api/v3/manualimport", params={
+            "folder": folder, "movieId": movie_id, "filterExistingFiles": False}) or []
+
+    def manual_import(self, candidate: Dict[str, Any], movie_id: int) -> Dict[str, Any]:
+        """Tell Radarr explicitly: this file is the movie's file."""
+        return self._post("/api/v3/command", {
+            "name": "ManualImport", "importMode": "auto",
+            "files": [{"path": candidate["path"], "movieId": movie_id,
+                       "quality": candidate.get("quality"),
+                       "languages": candidate.get("languages") or [],
+                       "releaseGroup": candidate.get("releaseGroup"),
+                       "indexerFlags": candidate.get("indexerFlags", 0)}]}) or {}
+
+    def wait_command(self, command: Dict[str, Any], timeout: float = 120.0,
+                     interval: float = 2.0) -> str:
+        """Poll ``GET /api/v3/command/{id}`` until it ends; returns its status
+        (``completed`` | ``failed`` | ``aborted`` | ``timeout``)."""
+        import time
+        deadline = time.monotonic() + timeout
+        while True:
+            status = (self._get(f"/api/v3/command/{command.get('id')}") or {}).get("status")
+            if status in ("completed", "failed", "aborted", "cancelled"):
+                return status
+            if time.monotonic() >= deadline:
+                return "timeout"
+            time.sleep(interval)
 
     def calendar(self, start: Optional[str] = None,
                  end: Optional[str] = None) -> List[Dict[str, Any]]:

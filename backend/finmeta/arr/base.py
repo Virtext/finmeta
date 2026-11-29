@@ -1,13 +1,16 @@
-"""Shared base for the read-only Sonarr/Radarr clients (S9f1a).
+"""Shared base for the Sonarr/Radarr clients (S9f1a).
 
-Both apps speak the same v3 API shape: JSON over ``GET`` with an ``X-Api-Key``
-header. The base client enforces read-only behaviour structurally — its only
-request method is :meth:`ArrClient._get` and it raises on any other verb, so a
-subclass cannot accidentally issue a write.
+Both apps speak the same v3 API shape: JSON with an ``X-Api-Key`` header.
+Read-only except for operator-triggered writes (approved 2026-11-28), each
+pinned to its callers by tests/test_arr.py:
+- :meth:`ArrClient.set_image_writing` (``_put``) turns the app's own metadata
+  image writing off/on, which otherwise overwrites Finmeta's poster.jpg.
+- ``RadarrClient.rescan_movie`` / ``manual_import`` (``_post``): the S15
+  duplicate handover, so Radarr points at the copy that stays.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
@@ -21,6 +24,8 @@ class ArrClient:
     """Base read-only v3 API client (Sonarr and Radarr)."""
 
     app = "arr"  # overridden by subclasses ("sonarr" | "radarr")
+    #: Metadata-consumer fields that write artwork into the media folders.
+    image_fields: Tuple[str, ...] = ()
 
     def __init__(self, url: str, *, api_key: str = "", timeout: float = 30.0,
                  verify_ssl: bool = True,
@@ -79,7 +84,7 @@ class ArrClient:
                 f"HTTP {resp.status_code}")
 
     def _get(self, path: str, *, params: Optional[dict] = None) -> Any:
-        """The ONLY request method. Refuses to be used for any write verb."""
+        """The read primitive (the only write is :meth:`_put`)."""
         resp = self._client.request("GET", path, headers=self._headers(),
                                     params=params)
         self._raise_for(resp)
@@ -97,3 +102,36 @@ class ArrClient:
             "uptime": data.get("uptime"),
             "state": data.get("state"),
         }
+
+    # -- metadata image writing (the one write) ------------------------------
+    def _put(self, path: str, body: Dict[str, Any]) -> None:
+        """Only for :meth:`set_image_writing` -- see the module docstring."""
+        self._raise_for(self._client.request("PUT", path, headers=self._headers(), json=body))
+
+    def _post(self, path: str, body: Dict[str, Any]) -> Any:
+        """Only for RadarrClient's S15 handover commands -- pinned by tests/test_arr.py."""
+        resp = self._client.request("POST", path, headers=self._headers(), json=body)
+        self._raise_for(resp)
+        return resp.json() if resp.content else None
+
+    def _enabled_consumers(self) -> List[Dict[str, Any]]:
+        """``GET /api/v3/metadata`` -- the enabled Kodi/Emby/Roksbox/WDTV/Plex writers."""
+        return [m for m in (self._get("/api/v3/metadata") or []) if m.get("enable")]
+
+    def image_writing(self) -> Dict[str, Any]:
+        """Whether any enabled metadata consumer writes images into media folders."""
+        consumers = self._enabled_consumers()
+        on = any(f.get("value") is True for m in consumers for f in m.get("fields") or []
+                 if f.get("name") in self.image_fields)
+        return {"enabled": on, "consumers": [m.get("name") for m in consumers]}
+
+    def set_image_writing(self, on: bool) -> Dict[str, Any]:
+        """Set the image fields of every enabled consumer; NFO fields stay as they are."""
+        for m in self._enabled_consumers():
+            fields = [f for f in m.get("fields") or []
+                      if f.get("name") in self.image_fields and f.get("value") is not on]
+            for f in fields:
+                f["value"] = on
+            if fields:
+                self._put(f"/api/v3/metadata/{m['id']}", m)
+        return self.image_writing()

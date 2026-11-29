@@ -355,6 +355,14 @@ class JellyfinClient:
         return _first_item_streams(items[0])
 
 
+    def get_items_media_sources(self, item_ids: Sequence[str]) -> List[Dict[str, Any]]:
+        """Raw items (Path, ProviderIds, every MediaSource with its streams) -- one
+        request. Used by the duplicate comparison (S15), so ids are few."""
+        d = self._request("GET", "/Items", params=self._params(
+            Ids=",".join(i for i in item_ids if i),
+            Fields="MediaSources,MediaStreams,Path,ProviderIds")) or {}
+        return list(d.get("Items") or [])
+
     def get_items_media_streams_raw(
         self, item_ids: Sequence[str], batch_size: int = 50,
     ) -> Dict[str, List[Dict[str, Any]]]:

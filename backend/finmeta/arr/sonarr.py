@@ -1,7 +1,8 @@
-"""Read-only Sonarr v3 client (S9f1a).
+"""Sonarr v3 client (S9f1a).
 
-GET only, ``X-Api-Key`` header. Exposes system status, the series list and the
-calendar. Never sends POST/PUT/DELETE — see :class:`finmeta.arr.base.ArrClient`.
+``X-Api-Key`` header. Exposes system status, the series list and the
+calendar, all GET. The one write (image writing on/off) is in
+:class:`finmeta.arr.base.ArrClient`.
 """
 from __future__ import annotations
 
@@ -43,6 +44,7 @@ def _episode_view(e: Dict[str, Any]) -> Dict[str, Any]:
 
 class SonarrClient(ArrClient):
     app = "sonarr"
+    image_fields = ("seriesImages", "seasonImages", "episodeImages")
 
     def series(self) -> List[Dict[str, Any]]:
         """``GET /api/v3/series`` — one row per series (root series only)."""

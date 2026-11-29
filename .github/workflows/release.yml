@@ -1,0 +1,38 @@
+name: Release
+
+# Push a tag like v2.1.0 -> a GitHub Release whose text is that version's section
+# of CHANGELOG.md. The Docker workflow builds ghcr.io/<owner>/finmeta:2.1.0 from
+# the same tag.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Release notes from CHANGELOG.md
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          grep -q "^__version__ = \"$v\"" backend/finmeta/__init__.py \
+            || { echo "::error::tag $GITHUB_REF_NAME != __version__ in backend/finmeta/__init__.py"; exit 1; }
+          scripts/release-notes.sh "$v" > notes.md
+          prev=$(git describe --tags --abbrev=0 "$GITHUB_REF_NAME^" 2>/dev/null || true)
+          if [ -n "$prev" ]; then
+            printf '\n**Full changelog:** https://github.com/%s/compare/%s...%s\n' \
+              "$GITHUB_REPOSITORY" "$prev" "$GITHUB_REF_NAME" >> notes.md
+          fi
+          printf '\n**Docker:** `docker pull ghcr.io/%s/finmeta:%s`\n' \
+            "${GITHUB_REPOSITORY_OWNER,,}" "$v" >> notes.md
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "Finmeta $GITHUB_REF_NAME" --notes-file notes.md

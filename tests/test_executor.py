@@ -658,6 +658,57 @@ class TestApplyNoop:
         assert not any("poll timeout" in e["message"] for e in entries), entries
 
 
+class TestMovieNfoReread:
+    """2026-11-28: Finmeta's <lockdata> locks every movie, and Jellyfin never
+    re-reads a locked item's NFO -- a written movie.nfo must unlock first."""
+
+    def _run(self, tmp_path: Path, *, with_poster: bool, media_type: str = "movie"):
+        base = tmp_path / "media"
+        base.mkdir(parents=True, exist_ok=True)
+        cfg = _make_config(dry_run=False, media_root=str(base))
+        tmdb = MagicMock()
+        tmdb.movie_details.return_value = {"title": "T", "release_date": "2020-01-01"}
+        tmdb.tv_details.return_value = {"name": "T", "first_air_date": "2020-01-01"}
+        item = ItemPlan(item_id="mov001", item_name="T", media_type=media_type,
+                        tmdb_id=1, matched_by="provider_id")
+        nfo = _nfo_bytes(item, cfg, tmdb)
+        name = "movie.nfo" if media_type == "movie" else "tvshow.nfo"
+        item.files = [FileWrite(target_path=str(base / name), kind="metadata",
+                                source_ref="generated",
+                                content_sha256=hashlib.sha256(nfo).hexdigest(),
+                                status="create")]
+        if with_poster:
+            src = tmp_path / "p.jpg"
+            src.write_bytes(b"NEWPOSTER")
+            item.files.append(FileWrite(
+                target_path=str(base / "poster.jpg"), kind="poster", source_ref=str(src),
+                content_sha256=hashlib.sha256(b"NEWPOSTER").hexdigest(), status="create"))
+        jf = MagicMock()
+        jf.get_item.return_value = SimpleNamespace(image_tags={}, backdrop_image_tags=[])
+        cfg_dir = tmp_path / "config"
+        cfg_dir.mkdir()
+        result = apply_plan(WritePlan(items=[item]), "r1", cfg, jf, tmdb,
+                            config_dir=cfg_dir, db_path=tmp_path / "jobs.db",
+                            poll_timeout=0.1)
+        assert result.errors == []
+        return jf, [c[0] for c in jf.mock_calls if c[0] in ("unlock_item", "refresh_item")]
+
+    def test_nfo_only_write_unlocks_and_rereads_without_touching_images(self, tmp_path):
+        jf, calls = self._run(tmp_path, with_poster=False)
+        assert calls == ["unlock_item", "refresh_item"]
+        jf.refresh_item.assert_called_once_with("mov001", image_refresh_mode="Default")
+
+    def test_nfo_and_poster_unlock_before_the_one_image_refresh(self, tmp_path):
+        jf, calls = self._run(tmp_path, with_poster=True)
+        assert calls == ["unlock_item", "refresh_item"]
+        jf.refresh_item.assert_called_once_with("mov001")
+
+    def test_series_nfo_never_unlocks(self, tmp_path):
+        # tvshow.nfo has no <lockdata>: an unlock would drop a user's own lock for good.
+        jf, calls = self._run(tmp_path, with_poster=False, media_type="tvshow")
+        assert "unlock_item" not in calls
+
+
 
 # ---------------------------------------------------------------------------
 # _nfo_bytes picks the item's OWN library (audit 2026-11-11 "B4")

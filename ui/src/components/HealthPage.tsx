@@ -7,6 +7,8 @@ import type {
   FindingsResp, HelpResp, JobResp, LatestScanResp, LibraryView, ScanFinding, Severity,
 } from '../types';
 import HelpIcon from './HelpIcon';
+import DuplicateCompareView from './DuplicateCompare';
+import DuplicateTrash from './DuplicateTrash';
 import StatsPanel from './StatsPanel';
 
 interface Props {
@@ -16,13 +18,17 @@ interface Props {
   /** Open an item on the main page (item scope) -- despite the name, used
    * for any finding row's item name, not just the candidate_picker button. */
   onPickArtwork?: (itemId: string, itemName: string, library: string) => void;
+  /** Modern shell: one page per check group (/health/<group>). Set -> only that
+   *  group, loaded in pages of 500; the group cards then navigate via onGroup. */
+  group?: string;
+  onGroup?: (group: string | null) => void;
 }
 
 const PAGE_SIZE = 100;
 const TERMINAL = new Set(['ok', 'partial', 'error', 'refused']);
 
 // One card per check group, in the order a user cares about them.
-const GROUP_LABELS: Record<string, string> = {
+export const GROUP_LABELS: Record<string, string> = {
   artwork: 'Artwork',
   artwork_quality: 'Artwork quality',
   metadata: 'Metadata',
@@ -31,7 +37,7 @@ const GROUP_LABELS: Record<string, string> = {
   episodes: 'Missing episodes',
   path_unmapped: 'Path mappings',
 };
-const GROUP_ORDER = Object.keys(GROUP_LABELS);
+export const GROUP_ORDER = Object.keys(GROUP_LABELS);
 
 const SEVERITY_LABELS: Record<Severity, string> = {
   error: 'Errors',
@@ -84,6 +90,8 @@ function describe(f: ScanFinding): string {
   const d = f.detail || {};
   // Scanner sets this on artwork findings for unidentified items (no fix here).
   if (f.fix_kind === 'external' && f.check_code.startsWith('artwork') && d.note) return String(d.note);
+  // Scanner: TMDb itself has none of the missing fields, so no apply can fill them.
+  if (f.fix_kind === 'external' && d.no_source && d.note) return String(d.note);
   if (f.check_code.startsWith('artwork.missing.')) {
     return `No ${d.kind} on disk or in Jellyfin — Finmeta can download and write it.`;
   }
@@ -196,7 +204,7 @@ const FIX_LABELS: Record<string, string> = {
   none: '',
 };
 
-export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork }: Props) {
+export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork, group, onGroup }: Props) {
   const [scope, setScope] = useState<string>('');            // '' = all libraries
   const [deep, setDeep] = useState(false);                   // tier 2
   const [latest, setLatest] = useState<LatestScanResp | null>(null);
@@ -204,7 +212,10 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork }:
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [groupFilter, setGroupFilter] = useState<string | null>(null);
+  const [groupFilter, setGroupFilter] = useState<string | null>(group ?? null);
+  useEffect(() => { setGroupFilter(group ?? null); }, [group]);
+  const pageSize = group ? 500 : PAGE_SIZE;
+  const pickGroup = (g: string | null) => (onGroup ? onGroup(g) : setGroupFilter(g));
   const [severityFilter, setSeverityFilter] = useState<Severity | null>(null);
   const [libFilter, setLibFilter] = useState<string | null>(null);
   const [offset, setOffset] = useState(0);
@@ -243,14 +254,14 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork }:
       check: groupFilter || undefined,
       severity: severityFilter || undefined,
       library: libFilter || undefined,
-      limit: PAGE_SIZE,
+      limit: pageSize,
       offset: nextOffset,
     });
     setFindings((prev) => (nextOffset > 0 && prev
       ? { ...resp, findings: [...prev.findings, ...resp.findings] }
       : resp));
     setOffset(nextOffset);
-  }, [groupFilter, severityFilter, libFilter]);
+  }, [groupFilter, severityFilter, libFilter, pageSize]);
 
   const reload = useCallback(async () => {
     setError(null);
@@ -546,7 +557,7 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork }:
                   <button
                     key={g}
                     className={`health-card ${groupFilter === g ? 'active' : ''}`}
-                    onClick={() => setGroupFilter(groupFilter === g ? null : g)}
+                    onClick={() => pickGroup(groupFilter === g ? null : g)}
                   >
                     <span className="health-card-n">{counts?.by_group?.[g]}</span>
                     <span className="health-card-label">{GROUP_LABELS[g]}</span>
@@ -560,13 +571,14 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork }:
 
             <StatsPanel scanId={scan.scan_id} scanStatus={scan.status} />
 
-            {(groupFilter || severityFilter || libFilter) && (
+            {group && <h2 className="health-group-title">{GROUP_LABELS[group] ?? group}</h2>}
+            {((groupFilter && !group) || severityFilter || libFilter) && (
               <div className="health-filters muted">
-                Filtered: {[groupFilter && GROUP_LABELS[groupFilter], severityFilter,
+                Filtered: {[!group && groupFilter && GROUP_LABELS[groupFilter], severityFilter,
                   libFilter].filter(Boolean).join(' · ')}
                 <button
                   className="btn btn-ghost"
-                  onClick={() => { setGroupFilter(null); setSeverityFilter(null); setLibFilter(null); }}
+                  onClick={() => { setGroupFilter(group ?? null); setSeverityFilter(null); setLibFilter(null); }}
                 >
                   Clear filters
                 </button>
@@ -600,6 +612,7 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork }:
               </div>
             )}
 
+            {(!group || group === "duplicates") && <DuplicateTrash />}
             {grouped.map(([code, rows]) => (
               <section className="health-group" key={code}>
                 <h3 onClick={() => toggleGroup(code)}>
@@ -666,6 +679,12 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork }:
                           {detailLines(f).map((line, i) => (
                             <div className="health-row-path muted" key={i}>{line}</div>
                           ))}
+                          {f.check_code.startsWith('duplicates.') && f.media_type === 'movie' && (
+                            <DuplicateCompareView itemIds={
+                              Array.isArray(f.detail?.members)
+                                ? (f.detail.members as { item_id: string }[]).map((m) => m.item_id)
+                                : f.item_id ? [f.item_id] : []} />
+                          )}
                         </div>
                         <div className="health-row-actions">
                           {fixable(f) && (
@@ -730,7 +749,7 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork }:
             {findings?.has_more && (
               <button
                 className="btn load-more-btn"
-                onClick={() => scan && loadFindings(scan.scan_id, offset + PAGE_SIZE)}
+                onClick={() => scan && loadFindings(scan.scan_id, offset + pageSize)}
               >
                 Load more ({findings.findings.length} of {findings.total})
               </button>

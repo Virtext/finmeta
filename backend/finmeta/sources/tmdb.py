@@ -41,6 +41,25 @@ class RateLimiter:
         self._last = time.monotonic()
 
 
+def _clean(params: Optional[dict]) -> dict:
+    return {k: v for k, v in (params or {}).items() if v is not None and v != ""}
+
+
+def _details_request(kind: str, tmdb_id, language: Optional[str]):
+    # The age rating rides along for the NFO <mpaa> -- same call, no extra request.
+    extra = "release_dates" if kind == "movie" else "content_ratings"
+    return f"/{kind}/{tmdb_id}", {"language": language, "append_to_response": extra}
+
+
+def cached_details(cache: SqliteCache, kind: str, tmdb_id,
+                   language: Optional[str] = None) -> Optional[dict]:
+    """The details an apply already fetched, read from the cache only: no request
+    and no key (a tier-1 scan makes no provider traffic). None when the entry is
+    not cached or has expired. ``kind`` is "movie" or "tv"."""
+    path, params = _details_request(kind, tmdb_id, language)
+    return cache.get(cache_key(path, _clean(params)))
+
+
 class TmdbClient:
     def __init__(
         self,
@@ -71,7 +90,7 @@ class TmdbClient:
 
     # -- low-level GET with cache ------------------------------------------
     def _get(self, path: str, params: Optional[dict], ttl: float) -> dict:
-        clean = {k: v for k, v in (params or {}).items() if v is not None and v != ""}
+        clean = _clean(params)
         key = cache_key(path, clean)
         if self._cache is not None:
             hit = self._cache.get(key)
@@ -89,10 +108,10 @@ class TmdbClient:
 
     # -- details -----------------------------------------------------------
     def movie_details(self, tmdb_id, language: Optional[str] = None) -> dict:
-        return self._get(f"/movie/{tmdb_id}", {"language": language}, self.detail_ttl)
+        return self._get(*_details_request("movie", tmdb_id, language), self.detail_ttl)
 
     def tv_details(self, tmdb_id, language: Optional[str] = None) -> dict:
-        return self._get(f"/tv/{tmdb_id}", {"language": language}, self.detail_ttl)
+        return self._get(*_details_request("tv", tmdb_id, language), self.detail_ttl)
 
     def movie_keywords(self, tmdb_id) -> List[dict]:
         """S9f2: TMDb movie keywords, e.g. ``[{"id": 9663, "name": "christmas"}]`` --

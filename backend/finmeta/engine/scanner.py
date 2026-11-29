@@ -28,12 +28,14 @@ from typing import (
 
 from finmeta.engine.format_rules import video_facts
 from finmeta.engine.matching import match_item
-from finmeta.engine.nfo import is_finmeta_nfo
+from finmeta.engine.nfo import is_finmeta_nfo, movie_nfo, tvshow_nfo
 from finmeta.engine.runs import finmeta_ever_wrote
 from finmeta.engine.paths import existing_artwork, movie_dir, show_dir
 from finmeta.engine.scan_store import Finding
 from finmeta.jellyfin_client.mappings import PathMapper
 from finmeta.jellyfin_client.types import Item
+from finmeta.sources.cache import SqliteCache
+from finmeta.sources.tmdb import cached_details
 
 logger = logging.getLogger("finmeta.engine.scanner")
 
@@ -286,9 +288,63 @@ _SOFT_FIELDS = ("genres", "studios", "official_rating")
 # certainly matched to the wrong title, not that someone rounded a date.
 _YEAR_TOLERANCE = 1
 
+# Jellyfin field -> the element Finmeta's movie.nfo carries it in.
+_NFO_ELEMENT = {
+    "overview": b"<plot>", "production_year": b"<year>", "genres": b"<genre>",
+    "studios": b"<studio>", "official_rating": b"<mpaa>",
+}
+
+
+def _unread_nfo(item: Item, bases: Optional[Dict[str, Path]],
+                fields: Sequence[str]) -> Optional[str]:
+    """Path of a movie's own Finmeta movie.nfo that already has one of
+    ``fields`` Jellyfin lacks. Jellyfin never re-reads a locked item's NFO
+    (found 2026-11-28: 2799 of 2849 movies locked by our ``<lockdata>``), and
+    an unlocked one can miss it too (2026-11-29: re-read sent, never done), so
+    an apply that rewrites the same bytes cannot help -- re-reading can."""
+    if item.type != "Movie" or not bases or item.id not in bases:
+        return None
+    nfo = bases[item.id] / "movie.nfo"
+    try:
+        if not is_finmeta_nfo(nfo):
+            return None
+        data = nfo.read_bytes()
+    except OSError:
+        return None
+    return str(nfo) if any(_NFO_ELEMENT[f] in data for f in fields) else None
+
+
+_FIELD_WORDS = {
+    "overview": "description", "production_year": "year", "genres": "genre",
+    "studios": "studio", "official_rating": "age rating",
+}
+
+
+def _no_source(item: Item, fields: Sequence[str], tmdb_cache: Any,
+               language: Optional[str]) -> bool:
+    """True when the TMDb details an apply already fetched (cache only, no
+    request) have none of ``fields``: an apply could only write the same gap.
+    Not cached = unknown = False, so the apply that would fetch it stays."""
+    tmdb_id = (item.provider_ids or {}).get("Tmdb")
+    if tmdb_cache is None or not tmdb_id or item.type not in ("Movie", "Series"):
+        return False
+    movie = item.type == "Movie"
+    try:
+        details = cached_details(tmdb_cache, "movie" if movie else "tv", tmdb_id, language)
+        if not details:
+            return False
+        # The NFO writer itself decides what counts as "has it", e.g. the rating fallback.
+        body = (movie_nfo if movie else tvshow_nfo)(details, int(tmdb_id))
+    except Exception as exc:  # a bad cache row must not break the scan
+        logger.warning("TMDb cache read failed for %s: %s", item.id, exc)
+        return False
+    return not any(_NFO_ELEMENT[f] in body for f in fields)
+
 
 def check_metadata_fields(
     items: Sequence[Item], *, library: str, writes_nfo: bool = False,
+    bases: Optional[Dict[str, Path]] = None,
+    tmdb_cache: Any = None, language: Optional[str] = None,
 ) -> List[Finding]:
     """SC2, tier 1: fields that are simply empty on the Jellyfin item.
 
@@ -303,9 +359,26 @@ def check_metadata_fields(
     The three field findings offer an apply only when the library actually
     writes NFOs: that is the only mechanism Finmeta has for metadata, and it
     only reaches Jellyfin if the library reads NFO files.
+    A movie whose Finmeta movie.nfo already holds the value gets
+    ``refresh_item`` (unlock + re-read) instead -- see ``_unread_nfo``.
+    When the TMDb details an apply already cached lack every missing field, the
+    fix is ``external`` with ``no_source`` -- see ``_no_source``.
     """
     fix = "apply_item" if writes_nfo else "external"
     out: List[Finding] = []
+
+    def fix_for(item: Item, fields: Sequence[str]) -> Tuple[str, Dict[str, Any]]:
+        nfo = _unread_nfo(item, bases, fields) if writes_nfo else None
+        if nfo:
+            return "refresh_item", {"writes_nfo": True, "reread_nfo": nfo}
+        if writes_nfo and _no_source(item, fields, tmdb_cache, language):
+            words = ", ".join(_FIELD_WORDS[f] for f in fields)
+            return "external", {
+                "writes_nfo": True, "no_source": True,
+                "note": f"TMDb has no {words} for this title either, so an apply "
+                        "cannot fill it. Set it by hand in Jellyfin, or ignore this row."}
+        return fix, {"writes_nfo": writes_nfo}
+
     for item in items:
         base = {
             "library": library, "item_id": item.id, "item_name": item.name,
@@ -322,21 +395,23 @@ def check_metadata_fields(
             ))
             continue
         if not (item.overview or "").strip():
+            kind, detail = fix_for(item, ["overview"])
             out.append(Finding(
                 **base, check_code="metadata.missing_overview", severity="warning",
-                fix_kind=fix, detail={"writes_nfo": writes_nfo},
+                fix_kind=kind, detail=detail,
             ))
         if not item.production_year:
+            kind, detail = fix_for(item, ["production_year"])
             out.append(Finding(
                 **base, check_code="metadata.missing_year", severity="warning",
-                fix_kind=fix, detail={"writes_nfo": writes_nfo},
+                fix_kind=kind, detail=detail,
             ))
         empty = [name for name in _SOFT_FIELDS if not getattr(item, name, None)]
         if empty:
+            kind, detail = fix_for(item, empty)
             out.append(Finding(
                 **base, check_code="metadata.missing_fields", severity="info",
-                fix_kind=fix,
-                detail={"fields": empty, "writes_nfo": writes_nfo},
+                fix_kind=kind, detail={"fields": empty, **detail},
             ))
     return out
 
@@ -1114,6 +1189,9 @@ def scan_library(
 
     kinds = enabled_artwork_kinds(lib_cfg)
     writes_nfo = bool(getattr(getattr(lib_cfg, "metadata", None), "enabled", False))
+    # Cache only: what an apply already fetched. A tier-1 scan never calls TMDb.
+    cache_db = Path(config_dir) / "cache.db" if config_dir is not None else None
+    tmdb_cache = SqliteCache(cache_db) if cache_db is not None and cache_db.is_file() else None
     dup = DuplicateIndex(library=library)
     unmapped_all: List[Item] = []
     offset = 0
@@ -1160,7 +1238,9 @@ def scan_library(
                 items, by_id, library=library, min_video_height=cfg.min_video_height))
         if cfg.enabled("metadata"):
             page_findings.extend(check_metadata_fields(
-                items, library=library, writes_nfo=writes_nfo))
+                items, library=library, writes_nfo=writes_nfo,
+                bases={item.id: base for item, base in mapped},
+                tmdb_cache=tmdb_cache, language=language))
             page_findings.extend(check_locked_series(
                 mapped, library=library, config_dir=config_dir))
             if cfg.deep and tmdb is not None:

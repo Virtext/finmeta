@@ -15,6 +15,7 @@ from typing import List, Optional, Tuple
 from finmeta.config.models import Config
 from finmeta.engine.jobs import finish_run, init_db, log, start_run
 from finmeta.engine import scan_store
+from finmeta.engine.diff import annotate_status
 from finmeta.engine.plan_builder import build_sonarr_index
 from finmeta.engine.scanner import ScanSettings, scan_library
 from finmeta.engine.executor import DryRunRefused, apply_plan
@@ -205,6 +206,9 @@ def _do_apply(context: AppContext, run_id: str, cfg: Config,
     try:
         plan = context.get_plan(library=library, item_id=item_id,
                                 progress_cb=_progress_logger(db, run_id, "apply"))
+        # A cached plan's create/update/unchanged is from when it was built;
+        # another tool may have replaced or deleted those files since.
+        annotate_status(plan)
         plan_path = _write_plan_json(context, plan, run_id)
         # Reuse the runs row inserted at the top of this function (start_run is
         # INSERT-only); apply_plan would double-insert, so record the sha here.
@@ -225,6 +229,9 @@ def _do_apply(context: AppContext, run_id: str, cfg: Config,
         log(db, run_id, "error", context.redact(f"apply failed: {exc}"))
         finish_run(db, run_id, "error")
     finally:
+        # The apply changed files on disk, so every cached plan is stale. Kept,
+        # the next scheduled apply reused it: no new items, no lock re-check.
+        context.invalidate_plans()
         jf.close()
         try:
             tmdb.close()

@@ -955,3 +955,17 @@ button { font: inherit; cursor: pointer; }
 .stats-bar-n { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .stats-tab { background: none; border: 0; padding: 2px 6px; cursor: pointer; color: inherit; opacity: 0.6; font: inherit; }
 .stats-tab.active { opacity: 1; border-bottom: 2px solid var(--accent, #4c8dff); }
+
+/* S15 D1: duplicate comparison table */
+.dup-compare { margin-top: 6px; }
+.dup-compare-scroll { overflow-x: auto; margin-top: 6px; }
+.dup-compare .meta-table th[scope="row"] { color: var(--fg-muted); font-weight: 600; white-space: nowrap; }
+.dup-compare .meta-table td { word-break: break-word; }
+.dup-compare tr.dup-differs td { background: var(--accent-weak); font-weight: 600; }
+.dup-remove { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 8px; display: grid; gap: 6px; }
+.dup-checks, .dup-moves { margin: 0; padding-left: 18px; }
+.dup-checks li.err { color: var(--danger, #e5534b); font-weight: 600; }
+.dup-moves code { word-break: break-all; }
+.btn.btn-danger { background: var(--danger, #e5534b); color: #fff; border-color: transparent; }
+.btn.btn-danger:disabled { opacity: 0.45; }
+.health-group-title { margin: 12px 0 4px; font-size: 1.1rem; }

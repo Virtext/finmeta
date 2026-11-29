@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   getSecrets, putSecret, deleteSecret, testService, testArrConfig, getHelp,
+  getImageWriting, setImageWriting,
   getConfig, putConfig, logout, getProviders, getRatingSources,
   getJellyfinWebhookStatus, regenerateJellyfinWebhook, disableJellyfinWebhook,
 } from '../api';
@@ -432,6 +433,7 @@ function MediaAppInstances({ app, label, helpKey, instances, validKey, onSaveLis
             </span>
           )}
           <TestButton service={`${app}:${inst.name}`} />
+          {inst.enabled && <ImageWritingToggle service={`${app}:${inst.name}`} label={label} />}
           <button className="btn" onClick={() => openEdit(inst)}>Edit</button>
           <button className="btn" onClick={() => remove(inst)}>Remove</button>
         </div>
@@ -471,6 +473,36 @@ function MediaAppInstances({ app, label, helpKey, instances, validKey, onSaveLis
       {err && <div className="field-msg err">{err}</div>}
       {msg && <div className="field-msg ok">{msg}</div>}
     </div>
+  );
+}
+
+/** Live Sonarr/Radarr setting (read from and written to the app itself, not
+ *  Finmeta's config): its metadata "images" options overwrite poster.jpg. */
+function ImageWritingToggle({ service, label }: { service: string; label: string }) {
+  const [on, setOn] = useState<boolean | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    getImageWriting(service).then((r) => setOn(r.enabled), (e) => setErr(e.message));
+  }, [service]);
+  const toggle = async (next: boolean) => {
+    setBusy(true);
+    setErr(null);
+    try { setOn((await setImageWriting(service, next)).enabled); }
+    catch (e: any) { setErr(e.message); }
+    finally { setBusy(false); }
+  };
+  const help = `When on, ${label} saves its own poster and fan-art images into your media folders `
+    + `(${label} → Settings → Metadata). They overwrite the posters Finmeta writes, so overlays `
+    + `disappear after ${label}'s next refresh. Turn it off to let Finmeta manage the images. `
+    + `This changes the setting in ${label} itself; ${label}'s NFO metadata is left as it is.`;
+  return (
+    <label className="field-label" title={err ?? undefined}>
+      {label} writes images <HelpIcon help={help} />
+      <input type="checkbox" checked={!!on} disabled={on === null || busy}
+             onChange={(e) => toggle(e.target.checked)} />
+      {err && <span className="test-result err">unavailable</span>}
+    </label>
   );
 }
 

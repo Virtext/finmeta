@@ -195,6 +195,45 @@ def _test_arr_instance(app: str, name: str, ctx: AppContext) -> dict:
     return _run_arr_test(app, inst.url, key, inst.timeout, inst.verify_ssl, ctx)
 
 
+class ImageWritingIn(BaseModel):
+    enabled: bool
+
+
+def _image_writing(name: str, ctx: AppContext, on: Optional[bool] = None) -> dict:
+    """Read (``on=None``) or set whether a Sonarr/Radarr instance writes its own
+    images (poster.jpg etc.) into the media folders. ``name`` is ``app:instance``."""
+    from finmeta.arr.sonarr import SonarrClient
+    from finmeta.arr.radarr import RadarrClient
+    app, _, inst_name = name.partition(":")
+    inst = _find_media_app(ctx.config, app, inst_name) if app in ("sonarr", "radarr") else None
+    if inst is None:
+        raise HTTPException(status_code=404, detail=f"unknown service {name!r}")
+    key = ctx.resolve_secret(inst.api_key) or ""
+    if not inst.enabled or not key:
+        raise HTTPException(status_code=409, detail=f"{name} is disabled or has no API key")
+    cls = SonarrClient if app == "sonarr" else RadarrClient
+    try:
+        with cls(inst.url, api_key=key, timeout=inst.timeout, verify_ssl=inst.verify_ssl) as c:
+            out = c.image_writing() if on is None else c.set_image_writing(on)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502,
+                            detail=ctx.redact(str(exc).replace(key, "[redacted]"))) from None
+    if on is not None:
+        logger.info("%s image writing set to %s (now %s)", name, on, out["enabled"])
+    return out
+
+
+@router.get("/services/{name}/image-writing")
+def get_image_writing(name: str, ctx: AppContext = Depends(get_ctx)) -> dict:
+    return _image_writing(name, ctx)
+
+
+@router.put("/services/{name}/image-writing")
+def put_image_writing(name: str, body: ImageWritingIn,
+                      ctx: AppContext = Depends(get_ctx)) -> dict:
+    return _image_writing(name, ctx, body.enabled)
+
+
 def _run_arr_test(app: str, url: str, api_key: str, timeout: float,
                   verify_ssl: bool, ctx: AppContext) -> dict:
     """Run a read-only system_status() against the given Sonarr/Radarr URL.

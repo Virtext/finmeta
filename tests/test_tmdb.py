@@ -204,3 +204,16 @@ def test_rate_limiter_enforces_interval(monkeypatch):
     rl.wait()          # first: no sleep (last=0, gap huge)
     rl.wait()          # second: sleeps ~0.5
     assert slept and 0.4 <= slept[0] <= 0.6
+
+
+@respx.mock
+def test_details_request_age_ratings(tmp_path):
+    # The NFO <mpaa> needs these; they ride on the details call (no extra request).
+    m = respx.get(BASE + "/movie/155").mock(return_value=httpx.Response(200, json={"id": 155}))
+    t = respx.get(BASE + "/tv/1396").mock(return_value=httpx.Response(200, json={"id": 1396}))
+    with _client(tmp_path) as c:
+        c.movie_details(155)
+        c.tv_details(1396)
+    assert m.calls.last.request.url.params["append_to_response"] == "release_dates"
+    assert t.calls.last.request.url.params["append_to_response"] == "content_ratings"
+    assert c.http_calls == 2

@@ -7,15 +7,20 @@ what a scan found and submit the fixes Finmeta can actually perform.
 from __future__ import annotations
 
 import logging
+import time
+from contextlib import contextmanager
+from pathlib import Path
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from finmeta.api.deps import get_ctx
 from finmeta.api.run_service import submit_run
 from finmeta.api.state import AppContext
 from finmeta.engine import scan_store
+from finmeta.engine.executor import reread_movie_nfo
+from finmeta.engine.nfo import is_finmeta_nfo
 
 logger = logging.getLogger("finmeta.api.scans")
 
@@ -225,12 +230,21 @@ def fix_findings(scan_id: str, body: FixRequest,
     if refresh_items:
         jf = ctx.make_jellyfin()
         try:
+            # Locked movie whose own Finmeta NFO already has the value (scanner
+            # _unread_nfo): unlock first, or Jellyfin skips the NFO. Re-checked
+            # here -- never unlock a lock the NFO will not restore.
+            reread = {r["item_id"] for r in refresh_rows
+                      if (nfo := (r["detail"] or {}).get("reread_nfo"))
+                      and is_finmeta_nfo(Path(nfo))}
             for item_id in refresh_items:
                 try:
-                    jf.refresh_item(
-                        item_id, metadata_refresh_mode="FullRefresh",
-                        image_refresh_mode="FullRefresh",
-                        replace_all_metadata=False, replace_all_images=False)
+                    if item_id in reread:
+                        reread_movie_nfo(jf, item_id)
+                    else:
+                        jf.refresh_item(
+                            item_id, metadata_refresh_mode="FullRefresh",
+                            image_refresh_mode="FullRefresh",
+                            replace_all_metadata=False, replace_all_images=False)
                     submitted.append({"item_id": item_id, "action": "refresh_item"})
                     fixed_ids.extend(r["id"] for r in refresh_rows
                                      if r["item_id"] == item_id)
@@ -423,6 +437,178 @@ def _distinct(values: List[Optional[str]]) -> List[str]:
         if v and v not in out:
             out.append(v)
     return out
+
+
+# ---------------------------------------------------------------------------
+# S15 duplicates: compare (D1), trash + Radarr handover (D2/D3)
+# ---------------------------------------------------------------------------
+
+class DuplicateCompareIn(BaseModel):
+    item_ids: List[str] = Field(min_length=1, max_length=20)
+
+
+class DuplicateRemoveIn(DuplicateCompareIn):
+    remove_path: str = Field(min_length=1, max_length=4096)
+    token: str = ""
+    confirm_name: str = ""
+    include_leftovers: bool = False
+
+
+class TrashConfirmIn(BaseModel):
+    confirm: str = ""
+
+
+@contextmanager
+def _dup_clients(ctx: AppContext):
+    """(jellyfin, mapper, [(radarr name, client)]) for one request, all closed after."""
+    from finmeta.arr.radarr import RadarrClient
+    cfg = ctx.config
+    radarrs = []
+    for inst in cfg.media_apps.radarr:
+        key = ctx.resolve_secret(inst.api_key) if inst.enabled else None
+        if key:
+            radarrs.append((inst.name, RadarrClient(
+                inst.url, api_key=key, timeout=inst.timeout, verify_ssl=inst.verify_ssl)))
+    jf = ctx.make_jellyfin(cfg)
+    try:
+        yield jf, ctx.make_mapper(cfg), radarrs
+    finally:
+        jf.close()
+        for _, c in radarrs:
+            c.close()
+
+
+def _compare(ctx: AppContext, jf, mapper, radarrs, item_ids: List[str]) -> dict:
+    from finmeta.engine.duplicates import compare
+    out = compare(jf, mapper, radarrs, item_ids)
+    out["warnings"] = [ctx.redact(w) for w in out["warnings"]]
+    return out
+
+
+def _roots(ctx: AppContext) -> List[str]:
+    return [m.local for m in ctx.config.path_mappings]
+
+
+@router.post("/duplicates/compare")
+def compare_duplicates(body: DuplicateCompareIn, ctx: AppContext = Depends(get_ctx)) -> dict:
+    """S15 D1: side-by-side comparison of a duplicate group's files (read-only)."""
+    with _dup_clients(ctx) as (jf, mapper, radarrs):
+        return _compare(ctx, jf, mapper, radarrs, body.item_ids)
+
+
+@router.post("/duplicates/preview")
+def preview_duplicate_removal(body: DuplicateRemoveIn, ctx: AppContext = Depends(get_ctx)) -> dict:
+    """S15 D2: every safety check + the exact moves for removing ONE file. Writes nothing."""
+    from finmeta.engine.dup_trash import preview
+    with _dup_clients(ctx) as (jf, mapper, radarrs):
+        cmp = _compare(ctx, jf, mapper, radarrs, body.item_ids)
+    return preview(cmp, body.remove_path, _roots(ctx), ctx.config.dry_run, body.include_leftovers)
+
+
+@router.post("/duplicates/remove")
+def remove_duplicate(body: DuplicateRemoveIn, ctx: AppContext = Depends(get_ctx)) -> dict:
+    """S15 D2/D3: move the file to the trash and hand Radarr over to the kept copy.
+
+    Re-runs every check; the preview's token and the typed confirmation must
+    match ("yes"). Takes the single run slot so no apply writes into the folder meanwhile.
+    """
+    import uuid as _uuid
+    from finmeta.engine.dup_trash import DupRefused, execute
+    from finmeta.engine.jobs import finish_run, init_db, log, start_run
+    run_id = f"run-{int(time.time())}-{_uuid.uuid4().hex[:6]}"
+    if not ctx.claim_run(run_id, action="duplicates"):
+        raise HTTPException(status_code=409, detail="another run is active -- try again when it finishes")
+    db = ctx.db_path
+    try:
+        init_db(db)
+        start_run(db, run_id, "", action="duplicates", scope=f"file:{Path(body.remove_path).name}")
+        with _dup_clients(ctx) as (jf, mapper, radarrs):
+            cmp = _compare(ctx, jf, mapper, radarrs, body.item_ids)
+            try:
+                m = execute(cmp, body.remove_path, _roots(ctx), ctx.config.dry_run,
+                            body.token, body.confirm_name, ctx.config_dir, dict(radarrs),
+                            log=lambda s: log(db, run_id, "info", ctx.redact(s)),
+                            include_leftovers=body.include_leftovers)
+            except DupRefused as exc:
+                log(db, run_id, "warn", ctx.redact(str(exc)))
+                finish_run(db, run_id, "refused")
+                raise HTTPException(status_code=409, detail=ctx.redact(str(exc))) from None
+            for iid in body.item_ids:  # best effort: Jellyfin notices the file is gone
+                try:
+                    jf.refresh_item(iid, metadata_refresh_mode="Default", image_refresh_mode="Default")
+                except Exception as exc:  # noqa: BLE001
+                    log(db, run_id, "warn", ctx.redact(f"Jellyfin refresh {iid}: {exc}"))
+        finish_run(db, run_id, "ok")
+        ctx.invalidate_plans()
+        return m
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log(db, run_id, "error", ctx.redact(f"duplicate removal failed: {exc}"))
+        finish_run(db, run_id, "error")
+        raise HTTPException(status_code=500, detail=ctx.redact(str(exc))) from None
+    finally:
+        ctx.release_run(run_id)
+
+
+@router.get("/duplicates/trash")
+def duplicate_trash(ctx: AppContext = Depends(get_ctx)) -> dict:
+    from finmeta.engine.dup_trash import RETENTION_DAYS, list_entries, purge_expired
+    purge_expired(ctx.config_dir)
+    return {"entries": list_entries(ctx.config_dir), "retention_days": RETENTION_DAYS}
+
+
+def _trash_action(ctx: AppContext, fn) -> dict:
+    from finmeta.engine.dup_trash import DupRefused
+    run_id = f"run-{int(time.time())}-trash"
+    if not ctx.claim_run(run_id, action="duplicates"):
+        raise HTTPException(status_code=409, detail="another run is active -- try again when it finishes")
+    try:
+        return fn()
+    except DupRefused as exc:
+        raise HTTPException(status_code=409, detail=ctx.redact(str(exc))) from None
+    finally:
+        ctx.release_run(run_id)
+
+
+@router.post("/duplicates/trash/{entry_id}/restore")
+def restore_duplicate(entry_id: str, ctx: AppContext = Depends(get_ctx)) -> dict:
+    from finmeta.engine.dup_trash import restore
+
+    def go():
+        with _dup_clients(ctx) as (_jf, _mapper, radarrs):
+            return restore(ctx.config_dir, entry_id, dict(radarrs))
+    out = _trash_action(ctx, go)
+    ctx.invalidate_plans()
+    return out
+
+
+@router.post("/duplicates/trash/{entry_id}/purge")
+def purge_duplicate(entry_id: str, body: TrashConfirmIn, ctx: AppContext = Depends(get_ctx)) -> dict:
+    """Delete one trash entry for good. ``confirm`` must be "yes"."""
+    from finmeta.engine.dup_trash import DupRefused, confirmed, load, purge
+
+    def go():
+        load(ctx.config_dir, entry_id)  # 404s an unknown id first
+        if not confirmed(body.confirm):
+            raise DupRefused("type yes to confirm")
+        return purge(ctx.config_dir, entry_id)
+    return _trash_action(ctx, go)
+
+
+@router.post("/duplicates/trash/empty")
+def empty_duplicate_trash(body: TrashConfirmIn, ctx: AppContext = Depends(get_ctx)) -> dict:
+    """Delete every trashed entry for good. ``confirm`` must be "yes"."""
+    from finmeta.engine.dup_trash import DupRefused, confirmed, list_entries, purge
+
+    def go():
+        if not confirmed(body.confirm):
+            raise DupRefused("type yes to confirm")
+        ids = [m["id"] for m in list_entries(ctx.config_dir) if m["status"] == "trashed"]
+        for i in ids:
+            purge(ctx.config_dir, i)
+        return {"purged": len(ids)}
+    return _trash_action(ctx, go)
 
 
 __all__ = ["router", "MAX_FIX_ITEMS"]

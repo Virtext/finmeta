@@ -48,9 +48,13 @@ class RecordingJellyfin(FakeJellyfin):
         super().__init__(items, **kw)
         self.refreshed: List[Dict[str, Any]] = []
         self.closed = 0
+        self.unlocked: List[str] = []
 
     def refresh_item(self, item_id: str, **kw: Any) -> None:
         self.refreshed.append({"item_id": item_id, **kw})
+
+    def unlock_item(self, item_id: str) -> None:
+        self.unlocked.append(item_id)
 
     def close(self) -> None:
         self.closed += 1
@@ -346,6 +350,31 @@ def test_refresh_fix_works_under_dry_run_and_calls_jellyfin(ctx_factory):
     # ask Jellyfin to re-read what is on disk -- never to replace it
     assert call["replace_all_images"] is False
     assert call["replace_all_metadata"] is False
+
+
+def test_reread_fix_unlocks_a_finmeta_locked_movie_then_rereads(ctx_factory, tmp_path):
+    from finmeta.engine.nfo import movie_nfo
+    ctx = ctx_factory()
+    ours = tmp_path / "ours" / "movie.nfo"
+    ours.parent.mkdir()
+    ours.write_bytes(movie_nfo({"title": "A"}, 1))
+    foreign = tmp_path / "foreign" / "movie.nfo"
+    foreign.parent.mkdir()
+    foreign.write_bytes(b'<?xml version="1.0" encoding="utf-8" standalone="yes"?><movie/>')
+    def stale(item, nfo):
+        return Finding(library="Movies", check_code="metadata.missing_fields", severity="info",
+                       item_id=item, item_name="A", media_type="movie", fix_kind="refresh_item",
+                       detail={"fields": ["official_rating"], "reread_nfo": str(nfo)})
+    scan_id, rows = _seed(ctx, [stale("item-1", ours), stale("item-2", foreign)])
+    with _client(ctx) as client:
+        r = client.post(f"/api/scans/{scan_id}/fix",
+                        json={"finding_ids": [r["id"] for r in rows]})
+        assert r.status_code == 200
+    # only OUR NFO's lock is undone -- its <lockdata> re-locks the movie on read
+    assert ctx._fake_jf.unlocked == ["item-1"]
+    by_item = {c["item_id"]: c for c in ctx._fake_jf.refreshed}
+    assert by_item["item-1"]["image_refresh_mode"] == "Default"
+    assert by_item["item-2"]["image_refresh_mode"] == "FullRefresh"
 
 
 def test_non_actionable_findings_come_back_as_not_fixable(ctx_factory):

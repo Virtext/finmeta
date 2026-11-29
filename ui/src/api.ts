@@ -441,6 +441,74 @@ export const deleteSecret = (name: string) =>
 export const testService = (name: string) =>
   j<ServiceTestResult>(`/api/services/${enc(name)}/test`, { method: 'POST' });
 
+/** S15 D1: side-by-side comparison of a duplicate group's files (read-only). */
+export type DuplicateCompare = {
+  files: { item_id: string; item_name: string; path: string | null; exists: boolean;
+           size: number | null; mtime: number | null; radarr_tracked: string[] }[];
+  rows: { key: string; label: string; values: string[]; differs: boolean }[];
+  warnings: string[];
+};
+export const compareDuplicates = (itemIds: string[]) =>
+  j<DuplicateCompare>('/api/duplicates/compare', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ item_ids: itemIds }),
+  });
+
+/** S15 D2: removing ONE duplicate file -- preview (checks + exact moves), then remove. */
+export type DuplicatePreview = {
+  checks: { name: string; ok: boolean; detail: string }[];
+  moves: { src: string; dst: string; leftover?: boolean }[];
+  relocations: { src: string; dst: string }[];
+  leftovers: string[];
+  leftover_dir?: string;
+  include_leftovers: boolean;
+  mode?: 'same_folder' | 'no_radarr' | 'move_into_radarr_folder' | 'keep_in_radarr_folder' | '';
+  radarr: { instance: string; movie_id: number; tracks_removed_file: boolean }[];
+  token: string | null;
+  can_execute: boolean;
+  dry_run: boolean;
+};
+export type DupTrashEntry = {
+  id: string; created: number; expires_at: number;
+  status: 'moving' | 'trashed' | 'restored' | 'purged' | 'failed';
+  remove: { path: string; size: number; item_name: string };
+  keep: { path: string };
+  moves: { src: string; dst: string }[];
+  radarr: { instance: string; tracks_removed_file: boolean; handover?: string }[];
+};
+const postJson = <T,>(url: string, body: unknown) =>
+  j<T>(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(body) });
+export const previewDuplicateRemoval = (itemIds: string[], removePath: string,
+                                        includeLeftovers = false) =>
+  postJson<DuplicatePreview>('/api/duplicates/preview', {
+    item_ids: itemIds, remove_path: removePath, include_leftovers: includeLeftovers });
+export const removeDuplicate = (itemIds: string[], removePath: string, token: string,
+                                confirmName: string, includeLeftovers = false) =>
+  postJson<DupTrashEntry>('/api/duplicates/remove', {
+    item_ids: itemIds, remove_path: removePath, token, confirm_name: confirmName,
+    include_leftovers: includeLeftovers });
+export const getDuplicateTrash = () =>
+  j<{ entries: DupTrashEntry[]; retention_days: number }>('/api/duplicates/trash');
+export const restoreDuplicate = (id: string) =>
+  postJson<DupTrashEntry>(`/api/duplicates/trash/${enc(id)}/restore`, {});
+export const purgeDuplicate = (id: string, confirm: string) =>
+  postJson<DupTrashEntry>(`/api/duplicates/trash/${enc(id)}/purge`, { confirm });
+export const emptyDuplicateTrash = (confirm: string) =>
+  postJson<{ purged: number }>('/api/duplicates/trash/empty', { confirm });
+
+/** Whether a Sonarr/Radarr instance writes its own images into the media folders. */
+export type ImageWriting = { enabled: boolean; consumers: string[] };
+export const getImageWriting = (name: string) =>
+  j<ImageWriting>(`/api/services/${enc(name)}/image-writing`);
+export const setImageWriting = (name: string, enabled: boolean) =>
+  j<ImageWriting>(`/api/services/${enc(name)}/image-writing`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  });
+
 export const getJellyfinWebhookStatus = () =>
   j<{ configured: boolean }>('/api/webhooks/jellyfin/status');
 export const regenerateJellyfinWebhook = () =>

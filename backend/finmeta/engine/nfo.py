@@ -18,14 +18,14 @@ from xml.etree import ElementTree as ET
 # time, then verifies its SHA-256 against the value computed at plan time.
 # If the two sides ever fell back to different defaults, the NFO bytes would
 # differ and apply would report a false hash mismatch (movie vs TV field
-# sets differ: TV uses ``status``, movies use ``tagline``/``runtime``/``mpaa``).
+# sets differ: TV uses ``status``, movies use ``tagline``/``runtime``).
 DEFAULT_MOVIE_FIELDS = [
     "title", "originaltitle", "sorttitle", "year", "premiered",
     "plot", "tagline", "runtime", "mpaa", "genres", "studios", "rating",
 ]
 DEFAULT_TV_FIELDS = [
     "title", "originaltitle", "sorttitle", "year", "premiered",
-    "plot", "status", "genres", "studios", "rating",
+    "plot", "status", "mpaa", "genres", "studios", "rating",
 ]
 
 # Map config field names to NFO XML element names.
@@ -167,6 +167,35 @@ def nfo_owned_elsewhere(path: Path) -> bool:
     return path.is_file() and not is_finmeta_nfo(path)
 
 
+# Operator choice 2026-11-28: US, then GB, then any other country (alphabetical).
+# Most titles missing a rating in Jellyfin have none for US on TMDb.
+# shortcut: fixed order, make it configurable if users ask for a local rating first.
+_CERT_ORDER = ("US", "GB")
+
+
+def _certification(data: Dict[str, Any]) -> Optional[str]:
+    """Age rating from TMDb details fetched with ``append_to_response``:
+    ``release_dates`` (movies, one entry per release) or ``content_ratings`` (TV).
+
+    A non-US rating carries its country prefix ("GB-15"), the form Jellyfin's
+    own TMDb provider writes, so "15" is not read as a US rating."""
+    by_country: Dict[str, str] = {}
+    for c in (data.get("release_dates") or {}).get("results") or []:
+        cert = next((s for r in c.get("release_dates") or []
+                     if (s := (r.get("certification") or "").strip())), "")
+        if cert:
+            by_country.setdefault(c.get("iso_3166_1") or "", cert)
+    for c in (data.get("content_ratings") or {}).get("results") or []:
+        if (cert := (c.get("rating") or "").strip()):
+            by_country.setdefault(c.get("iso_3166_1") or "", cert)
+    by_country.pop("", None)
+    for country in [*_CERT_ORDER, *sorted(by_country)]:
+        if country in by_country:
+            cert = by_country[country]
+            return cert if country == "US" else f"{country}-{cert}"
+    return None
+
+
 def movie_nfo(data: Dict[str, Any], tmdb_id: int, fields: Optional[List[str]] = None) -> bytes:
     """Generate a movie NFO from TMDb movie details.
 
@@ -179,8 +208,7 @@ def movie_nfo(data: Dict[str, Any], tmdb_id: int, fields: Optional[List[str]] = 
     _add_lockdata(root)
 
     if fields is None:
-        fields = ["title", "originaltitle", "sorttitle", "year", "premiered",
-                  "plot", "tagline", "runtime", "mpaa", "genres", "studios", "rating"]
+        fields = DEFAULT_MOVIE_FIELDS
 
     for field in fields:
         if field == "title":
@@ -202,8 +230,7 @@ def movie_nfo(data: Dict[str, Any], tmdb_id: int, fields: Optional[List[str]] = 
         elif field == "runtime":
             _add_element(root, "runtime", data.get("runtime"))
         elif field == "mpaa":
-            _add_element(root, "mpaa", data.get("release_certifications", {}).get("US") or
-                         data.get("certification"))
+            _add_element(root, "mpaa", _certification(data))
         elif field == "genres":
             _add_repeated(root, "genre", [g["name"] for g in data.get("genres", [])])
         elif field == "studios":
@@ -227,8 +254,7 @@ def tvshow_nfo(data: Dict[str, Any], tmdb_id: int, fields: Optional[List[str]] =
                   (data.get("external_ids") or {}).get("imdb_id"))
 
     if fields is None:
-        fields = ["title", "originaltitle", "sorttitle", "year", "premiered",
-                  "plot", "status", "genres", "studios", "rating"]
+        fields = DEFAULT_TV_FIELDS
 
     for field in fields:
         if field == "title":
@@ -247,6 +273,8 @@ def tvshow_nfo(data: Dict[str, Any], tmdb_id: int, fields: Optional[List[str]] =
             _add_element(root, "plot", data.get("overview"))
         elif field == "status":
             _add_element(root, "status", data.get("status"))
+        elif field == "mpaa":
+            _add_element(root, "mpaa", _certification(data))
         elif field == "genres":
             _add_repeated(root, "genre", [g["name"] for g in data.get("genres", [])])
         elif field == "studios":

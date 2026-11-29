@@ -128,3 +128,53 @@ class TestTvshowNfo:
     def test_uniqueid_tmdb(self):
         nfo = tvshow_nfo(BREAKING_BAD, 1396, TV_FIELDS)
         assert b'<uniqueid type="tmdb" default="true">1396</uniqueid>' in nfo
+
+
+class TestCertification:
+    """<mpaa> comes from TMDb release_dates (movie) / content_ratings (TV).
+
+    Before 2026-11-28 the movie writer read a key TMDb never returns and the
+    TV writer had no mpaa at all, so no NFO ever carried an age rating.
+    """
+
+    def test_movie_us_rating_skips_empty_and_other_countries(self):
+        data = {**MATRIX, "release_dates": {"results": [
+            {"iso_3166_1": "NO", "release_dates": [{"certification": "15"}]},
+            {"iso_3166_1": "US", "release_dates": [
+                {"certification": "", "type": 1},
+                {"certification": "R", "type": 3},
+            ]},
+        ]}}
+        assert b"<mpaa>R</mpaa>" in movie_nfo(data, 603, MOVIE_FIELDS)
+
+    def test_movie_without_us_falls_back_to_gb_with_prefix(self):
+        data = {**MATRIX, "release_dates": {"results": [
+            {"iso_3166_1": "NO", "release_dates": [{"certification": "15"}]},
+            {"iso_3166_1": "US", "release_dates": [{"certification": ""}]},
+            {"iso_3166_1": "GB", "release_dates": [{"certification": "12A"}]},
+        ]}}
+        assert b"<mpaa>GB-12A</mpaa>" in movie_nfo(data, 603, MOVIE_FIELDS)
+
+    def test_movie_other_country_alphabetical(self):
+        data = {**MATRIX, "release_dates": {"results": [
+            {"iso_3166_1": "NO", "release_dates": [{"certification": "15"}]},
+            {"iso_3166_1": "DE", "release_dates": [{"certification": "16"}]},
+        ]}}
+        assert b"<mpaa>DE-16</mpaa>" in movie_nfo(data, 603, MOVIE_FIELDS)
+
+    def test_movie_no_rating_anywhere_has_no_mpaa(self):
+        data = {**MATRIX, "release_dates": {"results": [
+            {"iso_3166_1": "US", "release_dates": [{"certification": ""}]}]}}
+        assert b"<mpaa>" not in movie_nfo(data, 603, MOVIE_FIELDS)
+
+    def test_tv_without_us_falls_back(self):
+        data = {**BREAKING_BAD, "content_ratings": {"results": [
+            {"iso_3166_1": "GB", "rating": "15"}]}}
+        assert b"<mpaa>GB-15</mpaa>" in tvshow_nfo(data, 1396)
+
+    def test_tv_rating_in_default_fields(self):
+        data = {**BREAKING_BAD, "content_ratings": {"results": [
+            {"iso_3166_1": "DE", "rating": "16"},
+            {"iso_3166_1": "US", "rating": "TV-MA"},
+        ]}}
+        assert b"<mpaa>TV-MA</mpaa>" in tvshow_nfo(data, 1396)

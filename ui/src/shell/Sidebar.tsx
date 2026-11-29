@@ -1,6 +1,8 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Icon, IconName } from '../ui';
 import { navigate } from './router';
+import { getLatestScan } from '../api';
+import { GROUP_LABELS, GROUP_ORDER } from '../components/HealthPage';
 
 interface NavItem { id: string; label: string; icon: IconName; path: string; }
 
@@ -30,6 +32,32 @@ export interface SidebarProps {
   onMobileClose?: () => void;
 }
 
+/** Under Health while it is open: one entry per check group with findings in
+ *  the latest scan (2026-11-28, operator-requested), so each group is its own page. */
+function HealthSubnav({ activePath }: { activePath: string }): React.ReactElement {
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  useEffect(() => {
+    getLatestScan().then((r) => setCounts(r.counts?.by_group ?? {})).catch(() => {});
+  }, [activePath]);
+  const current = activePath.split('/')[2] || '';
+  const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  const entries: [string, string, number][] = [
+    ['', 'All findings', total],
+    ...GROUP_ORDER.filter((g) => counts[g]).map((g): [string, string, number] => [g, GROUP_LABELS[g], counts[g]]),
+  ];
+  return (
+    <div className="fm-subnav">
+      {entries.map(([g, label, n]) => (
+        <button key={g || 'all'}
+                className={['fm-subnav__item', g === current ? 'fm-subnav__item--active' : ''].filter(Boolean).join(' ')}
+                onClick={() => navigate(g ? `/health/${g}` : '/health')}>
+          <span>{label}</span><span className="fm-subnav__n">{n}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function Sidebar({ activePath, mobileOpen, onMobileClose }: SidebarProps): React.ReactElement {
   const activeTop = '/' + activePath.split('/')[1];
   return (
@@ -47,14 +75,17 @@ export function Sidebar({ activePath, mobileOpen, onMobileClose }: SidebarProps)
         </button>
         <nav>
           {NAV.map((item) => (
-            <button
-              key={item.id}
-              className={['fm-navitem', item.path === activeTop ? 'fm-navitem--active' : ''].filter(Boolean).join(' ')}
-              onClick={() => navigate(item.path)}
-            >
-              <Icon name={item.icon} size={16} className="fm-navitem__icon" />
-              {item.label}
-            </button>
+            <React.Fragment key={item.id}>
+              <button
+                className={['fm-navitem', item.path === activeTop ? 'fm-navitem--active' : ''].filter(Boolean).join(' ')}
+                onClick={() => navigate(item.path)}
+              >
+                <Icon name={item.icon} size={16} className="fm-navitem__icon" />
+                {item.label}
+                {item.id === 'health' && <span className="fm-navitem__caret">{activeTop === '/health' ? '▾' : '▸'}</span>}
+              </button>
+              {item.id === 'health' && activeTop === '/health' && <HealthSubnav activePath={activePath} />}
+            </React.Fragment>
           ))}
         </nav>
       </aside>

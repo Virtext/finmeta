@@ -6,6 +6,7 @@ mocking style mirrors tests/test_tmdb.py (respx + httpx.Response).
 from __future__ import annotations
 
 import inspect
+import json
 
 import pytest
 import respx
@@ -39,8 +40,13 @@ def test_clients_expose_no_write_methods():
         methods = [n for n, v in vars(cls).items() if callable(v)]
         # public + protected methods defined on the subclass itself
         # S9g3: root_folders() added (GET /api/v3/rootfolder) for the Coming
-        # Soon folder-overlap safety check.
-        assert set(methods) <= {"series", "calendar", "episodes", "root_folders"} | {"movies"}, \
+        # Soon folder-overlap safety check. S15: movie_by_tmdb() (GET
+        # /api/v3/movie?tmdbId=) for the duplicate comparison; movie(),
+        # wait_command() (GET) and the two approved S15 handover writes
+        # rescan_movie()/manual_import(), pinned below by test_writes_are_pinned.
+        assert set(methods) <= {"series", "calendar", "episodes", "root_folders"} | {
+            "movies", "movie_by_tmdb", "movie", "wait_command", "manual_import_candidates",
+            "rescan_movie", "manual_import"}, \
             f"{cls.__name__} defines {methods}"
         base_methods = [n for n, v in vars(ArrClient).items() if callable(v)]
         # the only request primitive is _get; no post/put/delete anywhere
@@ -194,3 +200,66 @@ def test_timeout_and_verify_ssl_applied():
         return_value=httpx.Response(200, json=[]))
     with _sonarr(timeout=7.5, verify_ssl=False) as c:
         assert c.series() == []
+
+
+# ---------------------------------------------------------------------------
+# metadata image writing -- the ONE write (operator-approved 2026-11-28)
+# ---------------------------------------------------------------------------
+
+def test_writes_are_pinned():
+    """The approved writes and nothing else: _put only in set_image_writing,
+    _post only in RadarrClient.rescan_movie / manual_import (S15), no other verb."""
+    import finmeta.arr.base as base
+    import finmeta.arr.radarr as radarr
+    import finmeta.arr.sonarr as sonarr
+
+    def callers(prim):
+        return {(cls.__name__, n) for cls in (ArrClient, SonarrClient, RadarrClient)
+                for n, v in vars(cls).items()
+                if callable(v) and n != prim and f"self.{prim}(" in inspect.getsource(v)}
+
+    assert callers("_put") == {("ArrClient", "set_image_writing")}
+    assert callers("_post") == {("RadarrClient", "rescan_movie"),
+                                ("RadarrClient", "manual_import")}
+    for m in (base, sonarr, radarr):
+        src = inspect.getsource(m)
+        assert '"DELETE"' not in src and '"PATCH"' not in src
+        assert src.count('request("PUT"') + src.count('request("POST"') == (2 if m is base else 0)
+
+
+def _consumer(cid, enable, **values):
+    return {"id": cid, "name": f"c{cid}", "enable": enable,
+            "fields": [{"name": k, "value": v} for k, v in values.items()]}
+
+
+@respx.mock
+def test_sonarr_image_writing_off_touches_only_image_fields_of_enabled_consumers():
+    kodi = _consumer(1, True, seriesMetadata=True, seriesImages=True,
+                     seasonImages=False, episodeImages=True)
+    off = _consumer(2, False, seriesImages=True)
+    state = [kodi, off]
+    respx.get(SONARR + "/api/v3/metadata").mock(
+        side_effect=lambda req: httpx.Response(200, json=state))
+    def _store(req):  # Sonarr keeps what it is sent
+        state[0] = json.loads(req.content)
+        return httpx.Response(202)
+    put = respx.put(SONARR + "/api/v3/metadata/1").mock(side_effect=_store)
+    with _sonarr() as c:
+        assert c.image_writing() == {"enabled": True, "consumers": ["c1"]}
+        out = c.set_image_writing(False)
+    assert put.call_count == 1
+    sent = {f["name"]: f["value"] for f in json.loads(put.calls[0].request.content)["fields"]}
+    assert sent == {"seriesMetadata": True, "seriesImages": False,
+                    "seasonImages": False, "episodeImages": False}
+    assert out["enabled"] is False
+    assert off["fields"][0]["value"] is True  # disabled consumer left alone
+
+
+@respx.mock
+def test_radarr_image_writing_no_put_when_already_off():
+    respx.get(RADARR + "/api/v3/metadata").mock(return_value=httpx.Response(
+        200, json=[_consumer(3, True, movieMetadata=True, movieImages=False)]))
+    put = respx.put(RADARR + "/api/v3/metadata/3").mock(return_value=httpx.Response(202))
+    with _radarr() as c:
+        assert c.set_image_writing(False)["enabled"] is False
+    assert put.call_count == 0

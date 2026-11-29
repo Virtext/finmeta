@@ -297,6 +297,20 @@ def _apply_api_action(action: ApiAction, jf: JellyfinClient) -> int:
     return calls
 
 
+def reread_movie_nfo(jf: JellyfinClient, item_id: str, *, refresh: bool = True) -> None:
+    """Make Jellyfin read a movie's Finmeta movie.nfo again.
+
+    A locked item never re-reads its NFO, and Finmeta's own ``<lockdata>``
+    locks every movie it writes (2799 of 2849 on the public server,
+    2026-11-28). So: unlock, refresh metadata only (images untouched), and
+    the NFO's ``<lockdata>`` locks it again. Only for an NFO Finmeta owns --
+    unlocking a lock the user set would otherwise stick.
+    """
+    jf.unlock_item(item_id)
+    if refresh:
+        jf.refresh_item(item_id, image_refresh_mode="Default")
+
+
 # -- poll for refresh -------------------------------------------------------
 
 _POLL_SAMPLE = 25
@@ -570,9 +584,12 @@ def apply_plan(
     # "unchanged") must not refresh or poll (no 120s timeout).
     image_items: List[str] = []
     theme_items: List[str] = []
+    nfo_movies: List[str] = []
     for item in plan.items:
         # Only files actually written this run (status != "unchanged") matter.
         written = [fw for fw in item.files if fw.status != "unchanged"]
+        if item.media_type == "movie" and any(fw.kind == "metadata" for fw in written):
+            nfo_movies.append(item.item_id)
         image_writes = [fw for fw in written
                         if fw.kind in ("poster", "backdrop", "logo", "landscape")]
         has_theme = any(fw.kind == "theme_song" for fw in written)
@@ -593,7 +610,16 @@ def apply_plan(
         except Exception:
             pre_image_tags[iid] = {}
 
-    for iid in dict.fromkeys(image_items + theme_items):  # ordered: poll checks in refresh order
+    refreshed = dict.fromkeys(image_items + theme_items)  # ordered: poll checks in refresh order
+    for iid in nfo_movies:
+        try:
+            # Unlock before the image refresh below too, or it skips the new NFO.
+            reread_movie_nfo(jf, iid, refresh=iid not in refreshed)
+            log(db_path, run_id, "info", f"re-read nfo {iid}")
+        except Exception as exc:
+            logger.warning("nfo re-read failed for %s: %s", iid, exc)
+
+    for iid in refreshed:
         try:
             jf.refresh_item(iid)
             log(db_path, run_id, "info", f"refresh {iid}")
@@ -626,6 +652,12 @@ def apply_plan(
                 f" runs_pruned={pruned_runs} overlay_cache_pruned={pruned_cache}")
     except Exception as exc:
         logger.warning("backup trash sweep failed: %s", exc)
+    try:  # S15: duplicate videos older than RETENTION_DAYS leave the trash for good
+        from finmeta.engine.dup_trash import purge_expired
+        if n := purge_expired(config_dir):
+            log(db_path, run_id, "info", f"duplicate trash: purged {n} expired entr(y/ies)")
+    except Exception as exc:
+        logger.warning("duplicate trash purge failed: %s", exc)
     status = "ok" if not result.errors else "partial"
     finish_run(
         db_path, run_id, status,
