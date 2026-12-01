@@ -682,10 +682,39 @@ export interface CollectionPresetInfo {
   id: string;
   label: string;
   description: string;
-  library_type: 'movies' | 'tvshows';
-  kind: 'seasonal_adaptive' | 'chart';
+  library_type: 'movies' | 'tvshows' | 'both';
+  kind: 'seasonal_adaptive' | 'chart' | 'studio' | 'franchise' | 'tv_status' | 'award' | 'network';
+  group?: string | null;
+}
+export interface SeasonalHolidayInfo {
+  id: string; label: string; start: [number, number]; end: [number, number];
+  source: string; kometa_source: boolean;
 }
 export const getCollectionPresets = () =>
-  j<{ presets: CollectionPresetInfo[] }>('/api/collection-presets');
+  j<{ presets: CollectionPresetInfo[]; holidays: SeasonalHolidayInfo[]; poster_design?: number;
+     aliases?: Record<string, string> }>('/api/collection-presets');
 
 
+
+// ---- collection manager: every Jellyfin collection (routes_collections.py) ----
+export interface JfCollection {
+  id: string; name: string; child_count: number | null; managed: boolean;
+  has_image: boolean; image_tag: string | null;
+}
+export interface JfCollectionItem { id: string; name: string; type: string; year: number | null; }
+const jsonBody = (method: string, body: unknown): RequestInit =>
+  ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+export const getJfCollections = () => j<{ collections: JfCollection[] }>('/api/collections');
+export const getJfCollectionItems = (id: string) =>
+  j<{ items: JfCollectionItem[] }>(`/api/collections/${enc(id)}/items`);
+export const createJfCollection = (name: string, ids: string[] = []) =>
+  j<{ ok: boolean; id: string | null }>('/api/collections', jsonBody('POST', { name, ids }));
+export const editJfCollectionItems = (id: string, add: string[], remove: string[]) =>
+  j<{ ok: boolean }>(`/api/collections/${enc(id)}/items`, jsonBody('POST', { add, remove }));
+export const deleteJfCollection = (id: string) =>
+  j<{ ok: boolean }>(`/api/collections/${enc(id)}`, { method: 'DELETE' });
+export const setJfCollectionPoster = (id: string, file: File) =>
+  j<{ ok: boolean }>(`/api/collections/${enc(id)}/poster`,
+    { method: 'PUT', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file });
+export const setJfCollectionManaged = (id: string, managed: boolean) =>
+  j<{ ok: boolean }>(`/api/collections/${enc(id)}/managed`, jsonBody('PUT', { managed }));

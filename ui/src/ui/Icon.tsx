@@ -6,7 +6,7 @@ export type IconName =
   | 'overview' | 'library' | 'artwork' | 'overlays' | 'profiles' | 'packs'
   | 'automation' | 'activity' | 'settings' | 'search' | 'bell' | 'user'
   | 'collapse' | 'expand' | 'check' | 'close' | 'chevron-down' | 'chevron-right'
-  | 'warning' | 'clock' | 'external' | 'undo' | 'lock' | 'sun' | 'moon' | 'menu' | 'health';
+  | 'warning' | 'clock' | 'external' | 'undo' | 'lock' | 'sun' | 'moon' | 'menu' | 'health' | 'collections';
 
 const PATHS: Record<IconName, React.ReactNode> = {
   overview: <><rect x="2" y="2" width="5" height="5" rx="1" /><rect x="9" y="2" width="5" height="5" rx="1" /><rect x="2" y="9" width="5" height="5" rx="1" /><rect x="9" y="9" width="5" height="5" rx="1" /></>,
@@ -16,6 +16,7 @@ const PATHS: Record<IconName, React.ReactNode> = {
   profiles: <><rect x="2" y="4" width="9" height="9" rx="1.5" /><path d="M5 4V2.8h9V12" /></>,
   packs: <><path d="M8 1.9 14 5v6l-6 3.1L2 11V5z" /><path d="M2 5l6 3 6-3M8 8v6.1" /></>,
   automation: <><circle cx="8" cy="8" r="6" /><path d="M8 4.6V8l2.6 1.6" /></>,
+  collections: <><rect x="2" y="5" width="8" height="9" rx="1" /><path d="M5 3h7a1 1 0 0 1 1 1v8" /></>,
   activity: <path d="M2 12.5V7m4 5.5V3.5m4 9V8m4 4.5V5" />,
   settings: <><circle cx="8" cy="8" r="2.2" /><path d="M8 1.6v2M8 12.4v2M1.6 8h2M12.4 8h2M3.5 3.5l1.4 1.4M11.1 11.1l1.4 1.4M12.5 3.5l-1.4 1.4M4.9 11.1 3.5 12.5" /></>,
   search: <><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></>,

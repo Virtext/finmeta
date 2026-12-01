@@ -16,7 +16,7 @@ from finmeta.config.models import Config
 from finmeta.engine.jobs import finish_run, init_db, log, start_run
 from finmeta.engine import scan_store
 from finmeta.engine.diff import annotate_status
-from finmeta.engine.plan_builder import build_sonarr_index
+from finmeta.engine.plan_builder import build_collections_plan, build_sonarr_index
 from finmeta.engine.scanner import ScanSettings, scan_library
 from finmeta.engine.executor import DryRunRefused, apply_plan
 from finmeta.engine.lock_repair import repair_locked_series
@@ -239,6 +239,37 @@ def _do_apply(context: AppContext, run_id: str, cfg: Config,
             pass
 
 
+def _do_collections(context: AppContext, run_id: str, cfg: Config) -> None:
+    """Collections only, all libraries (see plan_builder.build_collections_plan)."""
+    db = context.db_path
+    init_db(db)
+    start_run(db, run_id, "", action="collections", scope="all")
+    jf = context.make_jellyfin(cfg)
+    tmdb = context.make_tmdb(cfg)
+    try:
+        log(db, run_id, "info", "collections started scope=all")
+        plan = build_collections_plan(cfg, jf, tmdb, secrets=context.secrets,
+                                      progress_cb=_progress_logger(db, run_id, "collections"),
+                                      config_dir=context.config_dir)
+        plan_path = _write_plan_json(context, plan, run_id)
+        _set_plan_sha(context, run_id,
+                      hashlib.sha256(plan.to_json().encode()).hexdigest()[:16])
+        apply_plan(plan, run_id, cfg, jf, tmdb, config_dir=context.config_dir,
+                   db_path=db, plan_path=str(plan_path))
+    except DryRunRefused as exc:
+        log(db, run_id, "warn", context.redact(f"collections refused: {exc}"))
+        finish_run(db, run_id, "refused")
+    except Exception as exc:
+        log(db, run_id, "error", context.redact(f"collections failed: {exc}"))
+        finish_run(db, run_id, "error")
+    finally:
+        jf.close()
+        try:
+            tmdb.close()
+        except Exception:  # noqa: S110 -- best-effort connection close, nothing to act on
+            pass
+
+
 def _do_scan(context: AppContext, run_id: str, cfg: Config,
              library: Optional[str], tier: int = 1) -> None:
     """Run the health scanner over one or every configured library (SPEC_S10).
@@ -368,6 +399,8 @@ def _worker(context: AppContext, run_id: str, action: str,
             _do_apply(context, run_id, cfg, library, item_id)
         elif action == "scan":
             _do_scan(context, run_id, cfg, library, tier)
+        elif action == "collections":
+            _do_collections(context, run_id, cfg)
         elif action == "unlock":
             _do_unlock(context, run_id, cfg, item_ids or [])
         else:

@@ -39,7 +39,7 @@ _MAX_EXPORTED_RUNS = 200
 
 
 class RunRequest(BaseModel):
-    action: str  # "plan" (dry-run) | "apply" | "scan"
+    action: str  # "plan" (dry-run) | "apply" | "scan" | "collections"
     library: Optional[str] = None
     item: Optional[str] = None
     # SPEC_S10: scan tier. 1 = Jellyfin + disk only, 2 = adds the
@@ -49,9 +49,9 @@ class RunRequest(BaseModel):
 
 @router.post("/runs", status_code=202)
 def start_run(body: RunRequest, ctx: AppContext = Depends(get_ctx)) -> dict:
-    if body.action not in ("plan", "apply", "scan"):
+    if body.action not in ("plan", "apply", "scan", "collections"):
         raise HTTPException(status_code=422,
-                            detail="action must be 'plan', 'apply' or 'scan'")
+                            detail="action must be 'plan', 'apply', 'scan' or 'collections'")
     if body.tier not in (1, 2):
         raise HTTPException(status_code=422, detail="tier must be 1 or 2")
     run_id, err = submit_run(ctx, body.action, library=body.library,

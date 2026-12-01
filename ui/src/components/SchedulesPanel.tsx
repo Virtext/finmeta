@@ -8,7 +8,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { getConfig, putConfig } from '../api';
 import * as YAML from 'js-yaml';
 
-type ScheduleAction = 'plan' | 'apply' | 'scan';
+type ScheduleAction = 'plan' | 'apply' | 'scan' | 'collections';
 
 // `tier` only means anything for action: scan (1 = quick, 2 = deep).
 interface ScheduleRow {
@@ -142,6 +142,7 @@ export default function SchedulesPanel() {
                     <option value="plan">plan</option>
                     <option value="apply">apply</option>
                     <option value="scan">scan (health)</option>
+                    <option value="collections">collections only</option>
                   </select>
                   {s.action === 'scan' && (
                     <select
@@ -155,7 +156,9 @@ export default function SchedulesPanel() {
                   )}
                 </td>
                 <td>
-                  <div className="schedule-libs">
+                  {s.action === 'collections' ? (
+                    <span className="field-hint muted">all libraries (collections span them)</span>
+                  ) : <div className="schedule-libs">
                     {libNames.length === 0 && (
                       <span className="field-hint muted">no libraries configured</span>
                     )}
@@ -170,7 +173,7 @@ export default function SchedulesPanel() {
                       </label>
                     ))}
                     {s.libraries.length === 0 && <span className="field-hint muted">(all)</span>}
-                  </div>
+                  </div>}
                 </td>
                 <td>
                   <button className="btn danger" disabled={busy} onClick={() => removeSchedule(i)}>

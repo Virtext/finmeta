@@ -26,6 +26,7 @@ from finmeta.api.routes_settings import router as settings_router
 from finmeta.api.routes_logo_packs import router as logo_packs_router
 from finmeta.api.routes_profiles import router as profiles_router
 from finmeta.api.routes_image_packs import router as image_packs_router
+from finmeta.api.routes_collections import manage_router as collections_manage_router
 from finmeta.api.routes_collections import router as collections_router
 from finmeta.api.routes_webhooks import router as webhooks_router
 from finmeta.api.routes_scans import router as scans_router
@@ -201,6 +202,7 @@ def create_app(context: AppContext) -> FastAPI:
     app.include_router(profiles_router)
     app.include_router(image_packs_router)
     app.include_router(collections_router)
+    app.include_router(collections_manage_router)
     app.include_router(webhooks_router)
     app.include_router(scans_router)
     app.include_router(activity_router)

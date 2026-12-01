@@ -10,9 +10,11 @@ import logging
 import threading
 import time
 from contextlib import nullcontext
+from datetime import datetime, timedelta, timezone
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from urllib.parse import quote
 
 
 from finmeta.config.models import Config, MovieLibrary, TvLibrary
@@ -41,13 +43,18 @@ from finmeta.engine.artwork_selection import (
 from finmeta.engine.runs import DEFAULT_CONFIG_DIR, find_original_backup
 from finmeta.engine.tv_status import TvStatus
 from finmeta.engine.collection_presets import (
-    KNOWN_PRESETS, SEASONAL_CALENDAR, is_holiday_active_now,
+    FRANCHISE_MIN_ITEMS, KNOWN_PRESETS, KOMETA_IMAGES_BASE, PRESET_ALIASES, RENAMED_COLLECTIONS,
+    RETIRED_PRESETS,
+    SEASONAL_CALENDAR,
+    is_holiday_active_now,
 )
+from finmeta.engine.collection_poster import tmdb_poster_url
 from finmeta.jellyfin_client.client import JellyfinClient
 from finmeta.jellyfin_client.mappings import PathMapper
 from finmeta.jellyfin_client.types import Item, MediaStream
 from finmeta.sources.candidate import Candidate
 from finmeta.sources.tmdb import TmdbClient
+from finmeta.sources.wikidata_awards import award_winner_tmdb_ids
 
 logger = logging.getLogger("finmeta.engine")
 
@@ -834,6 +841,7 @@ def _build_tvshow_plan(
         rating_sources=computed["sources"],
         format_counts=format_counts, library=library_name,
         tv_status=tv_status_obj.status if tv_status_obj else None,
+        tv_status_date=tv_status_obj.date if tv_status_obj else None,
     )
 
 
@@ -1466,6 +1474,7 @@ def _build_api_actions(
     library_name: Optional[str] = None,
     trending_fetched: Optional[List[Any]] = None,
     seasonal_mdblist_fetched: Optional[List[Any]] = None,
+    managed_names: Optional[Set[str]] = None,
 ) -> List[ApiAction]:
     """Build ApiActions from config collections + playlists (O1).
 
@@ -1477,23 +1486,28 @@ def _build_api_actions(
     ``seasonal_mdblist_fetched`` (S9f2) is ``fetch_seasonal_mdblist_items``'s
     return value: ``[MdblistListItem]`` for the Christmas holiday's MDBList
     source, or ``[]`` when not applicable.
+    ``managed_names`` are the names of the Jellyfin collections Finmeta owns
+    (``_managed_collection_names``); a preset unticked since is deleted.
     """
     from finmeta.config.models import (
         Filter, FilterCollection, ListCollection, TmdbCollection,
     )
 
     actions: List[ApiAction] = []
+    # Preset ids as configured, old ids mapped to the preset that took them over.
+    active = list(dict.fromkeys(PRESET_ALIASES.get(p, p) for p in cfg.collection_presets))
 
     # Pre-fetch TMDb details for filter matching (reuses cache).
-    details_cache: Dict[int, Dict[str, Any]] = {}
+    # Keyed by (media_type, tmdb_id): a movie and a show can share a TMDb id.
+    details_cache: Dict[tuple, Dict[str, Any]] = {}
     for ip in plan_items:
-        if ip.tmdb_id is None or ip.tmdb_id in details_cache:
+        if ip.tmdb_id is None or (ip.media_type, ip.tmdb_id) in details_cache:
             continue
         try:
             if ip.media_type == "movie":
-                details_cache[ip.tmdb_id] = tmdb.movie_details(ip.tmdb_id, language=language)
+                details_cache[(ip.media_type, ip.tmdb_id)] = tmdb.movie_details(ip.tmdb_id, language=language)
             else:
-                details_cache[ip.tmdb_id] = tmdb.tv_details(ip.tmdb_id, language=language)
+                details_cache[(ip.media_type, ip.tmdb_id)] = tmdb.tv_details(ip.tmdb_id, language=language)
         except Exception:
             logger.debug("collection filter: TMDb details fetch failed for tmdb_id=%s",
                          ip.tmdb_id, exc_info=True)
@@ -1542,7 +1556,7 @@ def _build_api_actions(
             for ip in lib_items:
                 if ip.tmdb_id is None:
                     continue
-                if _matches(details_cache.get(ip.tmdb_id, {}), coll.filter):
+                if _matches(details_cache.get((ip.media_type, ip.tmdb_id), {}), coll.filter):
                     add_ids.append(ip.item_id)
         elif isinstance(coll, TmdbCollection):
             continue  # v1: skip
@@ -1565,7 +1579,7 @@ def _build_api_actions(
         for ip in plan_items:
             if ip.tmdb_id is None:
                 continue
-            details = details_cache.get(ip.tmdb_id, {})
+            details = details_cache.get((ip.media_type, ip.tmdb_id), {})
             if _matches(details, pl.filter):
                 matched.append((ip.item_id, details.get("vote_average") or 0))
         matched.sort(key=lambda x: x[1], reverse=True)
@@ -1614,7 +1628,7 @@ def _build_api_actions(
     # scoped run.
     if library_name is None:
         # Chart presets: always-on, one collection per configured id.
-        for preset_id in cfg.collection_presets:
+        for preset_id in active:
             preset = KNOWN_PRESETS.get(preset_id)
             if preset is None or preset.kind != "chart":
                 continue  # stale/unknown id, or handled by the seasonal block below
@@ -1625,7 +1639,7 @@ def _build_api_actions(
             for ip in candidates:
                 if ip.tmdb_id is None:
                     continue
-                details = details_cache.get(ip.tmdb_id, {})
+                details = details_cache.get((ip.media_type, ip.tmdb_id), {})
                 if not _matches(details, flt):
                     continue
                 scored.append((ip.item_id, details.get(preset.sort_by) or 0))
@@ -1640,11 +1654,111 @@ def _build_api_actions(
                 name=preset.label, add_ids=add_ids,
             ))
 
+        # Studio presets: titles whose own TMDb details list one of the
+        # preset's production companies (movies and shows).
+        for preset_id in active:
+            preset = KNOWN_PRESETS.get(preset_id)
+            if preset is None or preset.kind != "studio":
+                continue
+            wanted_cos = set(preset.company_ids)
+            add_ids = [
+                ip.item_id for ip in plan_items
+                if ip.tmdb_id is not None and wanted_cos & {
+                    c.get("id") for c in
+                    details_cache.get((ip.media_type, ip.tmdb_id), {}).get("production_companies") or []}
+            ]
+            logo_url = None
+            try:
+                logo_url = tmdb_poster_url(
+                    str(getattr(tmdb, "image_base", "https://image.tmdb.org/t/p")),
+                    tmdb.company_details(preset.company_ids[0]).get("logo_path"), size="w500")
+            except Exception:
+                logger.debug("studio logo lookup failed for %s", preset.id, exc_info=True)
+            actions.append(ApiAction(action="sync", kind="collection",
+                                     name=preset.label, add_ids=add_ids,
+                                     poster_logo_url=logo_url))
+
+        # Network presets: shows whose TMDb `networks` include the preset's name, and for a
+        # streamer (company_ids) also movies/shows its own studio produced.
+        # Poster logo: Kometa's transparent network logo -- the same one the Collections
+        # page previews (all 272 exist), so what the operator sees is what a run uses.
+        for preset_id in active:
+            preset = KNOWN_PRESETS.get(preset_id)
+            if preset is None or preset.kind != "network":
+                continue
+            wanted = {n.lower() for n in preset.network_names}
+            add_ids = []
+            cos = set(preset.company_ids)
+            for ip in plan_items:
+                if ip.tmdb_id is None:
+                    continue
+                details = details_cache.get((ip.media_type, ip.tmdb_id), {})
+                nets = {(n.get("name") or "").lower() for n in details.get("networks") or []}
+                if wanted & nets or cos & {c.get("id") for c in details.get("production_companies") or []}:
+                    add_ids.append(ip.item_id)
+            actions.append(ApiAction(
+                action="sync", kind="collection", name=preset.label, add_ids=add_ids,
+                poster_logo_url=KOMETA_IMAGES_BASE + quote(preset.logo_image) if preset.logo_image else None))
+
+        # Award presets: movies whose TMDb id is among the award's Wikidata winners.
+        for preset_id in active:
+            preset = KNOWN_PRESETS.get(preset_id)
+            if preset is None or preset.kind != "award":
+                continue
+            try:
+                winners = award_winner_tmdb_ids(preset.award_qid, cache=getattr(tmdb, "_cache", None))
+            except Exception as exc:
+                logger.warning("award list fetch failed (%s): %s", preset.id, exc)
+                continue  # Wikidata unreachable: leave the collection as it is
+            actions.append(ApiAction(action="sync", kind="collection", name=preset.label,
+                                     add_ids=[ip.item_id for ip in plan_items
+                                              if ip.media_type == "movie" and ip.tmdb_id in winners]))
+
+        # TV status collections: shows whose Sonarr status (the overlay's) matches,
+        # and (Currently Airing) whose next episode is within preset.within_days.
+        shows = [ip for ip in plan_items if ip.media_type == "tvshow"]
+        status_known = any(ip.tv_status for ip in shows)
+        today = datetime.now(timezone.utc).date()
+        for preset_id in active:
+            preset = KNOWN_PRESETS.get(preset_id)
+            if preset is None or preset.kind != "tv_status":
+                continue
+            if shows and not status_known:
+                continue  # Sonarr unreachable/not set up: leave the collection as it is
+            actions.append(ApiAction(
+                action="sync", kind="collection", name=preset.label,
+                add_ids=[ip.item_id for ip in shows if ip.tv_status in preset.statuses and (
+                    preset.within_days is None or (ip.tv_status_date or "9999") <= (
+                        today + timedelta(days=preset.within_days)).isoformat())]))
+        for preset_id, name in {**RETIRED_PRESETS, **RENAMED_COLLECTIONS}.items():
+            if preset_id in active:  # removed/renamed: delete the old collection
+                actions.append(ApiAction(action="sync", kind="collection", name=name, add_ids=[]))
+
+        # Franchises: one collection per TMDb collection ("belongs_to_collection")
+        # with >= FRANCHISE_MIN_ITEMS movies in the library, named as on TMDb.
+        # shortcut: a franchise that drops below the minimum keeps its old
+        # collection (no sync action is emitted for it); delete it on the
+        # In Jellyfin tab. Upgrade if that turns out to happen in practice.
+        if "franchises" in active:
+            franchises: Dict[int, tuple] = {}
+            for ip in plan_items:
+                if ip.media_type != "movie" or ip.tmdb_id is None:
+                    continue
+                coll = details_cache.get((ip.media_type, ip.tmdb_id), {}).get("belongs_to_collection") or {}
+                if coll.get("id") and coll.get("name"):
+                    franchises.setdefault(coll["id"], (coll["name"], [], coll.get("poster_path")))[1].append(ip.item_id)
+            image_base = getattr(tmdb, "image_base", "https://image.tmdb.org/t/p")
+            for _cid, (fname, ids, poster_path) in sorted(franchises.items(), key=lambda kv: kv[1][0]):
+                if len(ids) >= FRANCHISE_MIN_ITEMS:
+                    actions.append(ApiAction(
+                        action="sync", kind="collection", name=fname, add_ids=ids,
+                        poster_url=tmdb_poster_url(str(image_base), poster_path)))
+
         # Adaptive Seasonal Collections: one master toggle driving a whole
         # calendar of independently date-windowed holidays (SEASONAL_CALENDAR).
         # Each holiday becomes its own Jellyfin collection, synced/deleted the
         # same way as the chart presets above.
-        if "adaptive_seasonal" in cfg.collection_presets:
+        if "adaptive_seasonal" in active:
             movie_candidates = [ip for ip in plan_items if ip.media_type == "movie"]
             keyword_cache: Dict[int, set] = {}
 
@@ -1665,12 +1779,13 @@ def _build_api_actions(
 
             for holiday in SEASONAL_CALENDAR:
                 add_ids = []
-                if is_holiday_active_now(holiday):
+                # Unticked in the UI -> synced empty, i.e. its collection is deleted.
+                if holiday.id not in cfg.seasonal_disabled and is_holiday_active_now(holiday):
                     if holiday.match == "genre":
                         flt = Filter(genres=list(holiday.genres))
                         for ip in movie_candidates:
                             if ip.tmdb_id is not None and _matches(
-                                details_cache.get(ip.tmdb_id, {}), flt,
+                                details_cache.get((ip.media_type, ip.tmdb_id), {}), flt,
                             ):
                                 add_ids.append(ip.item_id)
                     elif holiday.match == "keyword":
@@ -1683,12 +1798,149 @@ def _build_api_actions(
                             ip.item_id for ip in movie_candidates
                             if ip.tmdb_id in mdblist_wanted
                         ]
+                    if holiday.tmdb_collections or holiday.tmdb_movies:
+                        for ip in movie_candidates:
+                            coll = (details_cache.get((ip.media_type, ip.tmdb_id)) or {}).get("belongs_to_collection") or {}
+                            if ip.item_id not in add_ids and (
+                                    ip.tmdb_id in holiday.tmdb_movies
+                                    or coll.get("id") in holiday.tmdb_collections):
+                                add_ids.append(ip.item_id)
                 actions.append(ApiAction(
                     action="sync", kind="collection",
                     name=holiday.label, add_ids=add_ids,
                 ))
 
-    return actions
+    # Poster styling for preset collections (by collection name), and the Kometa
+    # poster when the operator chose collection_posters "kometa".
+    styles: Dict[str, tuple] = {h.label: ("Holiday", h.accent, h.kometa_image) for h in SEASONAL_CALENDAR}
+    for pid in active:
+        p = KNOWN_PRESETS.get(pid)
+        if p is not None and p.kind != "franchise":
+            # A shared name (studio + network): keep the Kometa image whichever has one.
+            styles[p.label] = (p.kicker, p.accent,
+                               p.kometa_image or (styles.get(p.label) or (None, None, None))[2])
+    franchise = KNOWN_PRESETS["franchises"]
+    for a in actions:
+        if a.kind != "collection" or a.action != "sync":
+            continue
+        kicker, accent, image = styles.get(a.name) or (
+            (franchise.kicker, None, None) if a.poster_url else (None, None, None))
+        a.poster_kicker, a.poster_accent = kicker, accent
+        if image and cfg.collection_posters == "kometa":
+            a.poster_kometa_url = KOMETA_IMAGES_BASE + quote(image)
+
+    # Unticked presets: delete their collection, but only one Finmeta owns and
+    # no other action of this run still fills. All-libraries scope only.
+    # shortcut: franchise collections (names from TMDb) are not cleaned up when
+    # "franchises" is unticked; delete them on the In Jellyfin tab.
+    if library_name is None and managed_names:
+        unticked = {p.label for pid, p in KNOWN_PRESETS.items()
+                    if pid not in active and p.kind not in ("franchise", "seasonal_adaptive")}
+        unticked |= set(RETIRED_PRESETS.values()) | set(RENAMED_COLLECTIONS.values())
+        if "adaptive_seasonal" not in active:
+            unticked |= {h.label for h in SEASONAL_CALENDAR}
+        kept = {a.name for a in actions if a.kind == "collection"}
+        for name in sorted((unticked & managed_names) - kept):
+            actions.append(ApiAction(action="sync", kind="collection", name=name, add_ids=[]))
+
+    # One collection name = one Jellyfin collection: same-named syncs (e.g. the
+    # "HBO" studio and the "HBO" network both ticked) are merged, not fought over.
+    merged: List[ApiAction] = []
+    by_name: Dict[str, ApiAction] = {}
+    for a in actions:
+        first = by_name.get(a.name) if a.action == "sync" and a.kind == "collection" else None
+        if first is None:
+            merged.append(a)
+            if a.action == "sync" and a.kind == "collection":
+                by_name[a.name] = a
+            continue
+        first.add_ids += [i for i in a.add_ids if i not in first.add_ids]
+        first.poster_url = first.poster_url or a.poster_url
+        first.poster_logo_url = first.poster_logo_url or a.poster_logo_url
+    return merged
+
+
+def _managed_collection_names(jf: JellyfinClient, config_dir: Optional[Path]) -> Set[str]:
+    """Names of the Jellyfin collections Finmeta owns; empty when unknown
+    (then no unticked preset is deleted this run)."""
+    from finmeta.engine import managed_collections
+    ids = managed_collections.load(config_dir) if config_dir is not None else set()
+    if not ids:
+        return set()
+    try:
+        return {c.name for c in jf.get_collections() if c.id in ids}
+    except Exception as exc:
+        logger.warning("could not list collections, unticked presets kept: %s", exc)
+        return set()
+
+
+def _needs_tv_status(cfg: Config) -> bool:
+    return cfg.status_overlay.create_collections or any(
+        getattr(KNOWN_PRESETS.get(p), "kind", None) == "tv_status" for p in cfg.collection_presets)
+
+
+def build_collections_plan(
+    cfg: Config,
+    jf: JellyfinClient,
+    tmdb: TmdbClient,
+    secrets: Optional[Any] = None,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+    config_dir: Optional[Path] = None,
+) -> WritePlan:
+    """Collections only (operator 2026-11-30): the same all-libraries
+    collection actions a full plan builds, without any artwork, NFO or
+    overlay work. TMDb details/keywords come from the TMDb cache (7 days),
+    so a repeat run only looks up titles added since, and the executor's
+    sync only adds/removes the members that changed."""
+    language = cfg.language
+    scoped: List[Tuple[str, Item]] = []
+    for name, lib in cfg.libraries.items():
+        if not getattr(lib, "enabled", False):
+            continue
+        jf_lib = jf.get_library(name)
+        if jf_lib is None:
+            continue
+        scoped.extend((name, it) for it in jf.iter_items(
+            parent_id=jf_lib.item_id, recursive=True, include_item_types=["Movie", "Series"]))
+
+    sonarr_index: Dict[str, Any] = {}
+    if _needs_tv_status(cfg) and any(it.type == "Series" for _, it in scoped):
+        sonarr_index = build_sonarr_index(cfg, secrets)
+    _, trending_fetched = build_trending_data(cfg, secrets)
+    seasonal_mdblist_fetched = fetch_seasonal_mdblist_items(cfg, secrets)
+
+    plan_items: List[ItemPlan] = []
+    unmatched: List[UnmatchedItem] = []
+    try:
+        for idx, (name, it) in enumerate(scoped, 1):
+            if progress_cb:
+                progress_cb(idx, len(scoped))
+            media_type = "movie" if it.type == "Movie" else "tvshow"
+            match = match_item(it, tmdb, media_type, language)
+            if match.tmdb_id is None:
+                unmatched.append(UnmatchedItem(item_id=it.id, name=it.name, reason=match.reason))
+                continue
+            st = None
+            if media_type == "tvshow" and sonarr_index:
+                st = _tv_status_for_item(it, sonarr_index, None,
+                                         recent_days=cfg.status_overlay.recent_days,
+                                         date_style=cfg.status_overlay.date_style)
+            plan_items.append(ItemPlan(
+                item_id=it.id, item_name=it.name, media_type=media_type,
+                tmdb_id=match.tmdb_id, matched_by=match.matched_by, library=name,
+                tv_status=st.status if st else None,
+                tv_status_date=st.date if st else None))
+    finally:
+        _close_sonarr_clients(sonarr_index)
+
+    return WritePlan(
+        items=[], unmatched=unmatched,
+        api_actions=_build_api_actions(
+            cfg, plan_items, tmdb, language, library_name=None,
+            trending_fetched=trending_fetched,
+            seasonal_mdblist_fetched=seasonal_mdblist_fetched,
+            managed_names=_managed_collection_names(jf, config_dir)),
+    )
 
 
 def build_plan(
@@ -1988,6 +2240,7 @@ def build_plan(
         library_name=lib_name,
         trending_fetched=trending_fetched,
         seasonal_mdblist_fetched=seasonal_mdblist_fetched,
+        managed_names=_managed_collection_names(jf, config_dir) if lib_name is None else None,
     )
 
     # S9d2-fix2 step 6b: surface provider errors (e.g. TMDb 401) that degraded

@@ -1104,13 +1104,16 @@ class Schedule(_Strict):
         description="Cron expression for when the schedule runs.",
         json_schema_extra={"help": "A 5-field cron expression, e.g. `0 4 * * *` (daily at 04:00) or "
         "`0 2 * * 1` (Mondays 02:00). Standard cron minute/hour/day/month/weekday fields."})
-    action: Literal["plan", "apply", "scan"] = Field(
+    action: Literal["plan", "apply", "scan", "collections"] = Field(
         default="plan",
-        description="What the schedule does: plan (dry-run), apply, or scan.",
+        description="What the schedule does: plan (dry-run), apply, scan, or collections.",
         json_schema_extra={"help": "`plan` = build the WritePlan without writing anything (safe, "
         "default); `apply` = actually write files and call the Jellyfin API. `apply` is refused while "
         "`dry_run` is true. `scan` = run the library health scanner (read-only, so it works "
-        "regardless of `dry_run`); its results appear on the Health page."})
+        "regardless of `dry_run`); its results appear on the Health page. `collections` = update "
+        "only the Jellyfin collections (presets and your own), across all libraries, with no "
+        "artwork/NFO work -- much faster than a full apply; refused while `dry_run` is true; "
+        "`libraries` is ignored."})
     tier: int = Field(
         default=1, ge=1, le=2,
         description="Scan depth for `action: scan` (1 = quick, 2 = deep). Ignored otherwise.",
@@ -1244,13 +1247,30 @@ class Config(_Strict):
         description="Active built-in preset collection ids (S9f2).",
         json_schema_extra={"help": "Ids of built-in preset collections to keep active (e.g. "
         "`adaptive_seasonal`, `top_popular_movies`) — see the Collections tab for the full catalog. "
-        "`adaptive_seasonal` drives a whole calendar of holiday collections (Valentine's Day, "
-        "Mother's/Father's Day, Halloween, Thanksgiving, Christmas), each only present in Jellyfin "
+        "`adaptive_seasonal` drives a whole calendar of holiday collections (New Year's, "
+        "Valentine's Day, Easter, Halloween, Christmas and more; switch single ones off with "
+        "`seasonal_disabled`), each only present in Jellyfin "
         "during its own window and deleted automatically outside it (recreated next time it's "
         "active); chart presets (Top 50 Popular, Highest Rated) are always kept in sync. Applies "
         "automatically to every enabled library of the matching type — no per-library selection "
         "needed. Only evaluated on a "
         "full (all-libraries) plan/apply, not a single-library or single-item run."})
+    seasonal_disabled: List[str] = Field(
+        default_factory=list,
+        description="Holidays the Adaptive Seasonal Collections preset skips.",
+        json_schema_extra={"help": "Holiday ids (e.g. `labor_day`, `veterans_day`) that "
+        "`adaptive_seasonal` should NOT create. Every other holiday in the calendar is on. A "
+        "holiday you switch off has its Jellyfin collection removed on the next full apply. "
+        "Easiest to change with the holiday checkboxes on the Collections page."})
+    collection_posters: Literal["generated", "kometa"] = Field(
+        default="generated",
+        description="Default poster source for preset collections.",
+        json_schema_extra={"help": "`generated` = Finmeta draws a title card (studios get their "
+        "TMDb logo, networks Kometa's transparent network logo, franchises TMDb's own poster). `kometa` = use Kometa's "
+        "ready-made collection posters (Kometa-Team/Default-Images on GitHub, downloaded by "
+        "this server when a collection needs one) where Kometa has one, else the generated "
+        "one. Changing it updates posters Finmeta set itself on the next run; a poster you "
+        "uploaded yourself is never replaced."})
     sync_mode: Literal["sync", "append"] = Field(
         default="sync",
         description="Collection/playlist sync behaviour.",

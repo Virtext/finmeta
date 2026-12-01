@@ -121,6 +121,10 @@ class TmdbClient:
         data = self._get(f"/movie/{tmdb_id}/keywords", None, self.detail_ttl)
         return data.get("keywords") or []
 
+    def company_details(self, company_id) -> dict:
+        """Production company (name, ``logo_path``) -- studio collection posters."""
+        return self._get(f"/company/{company_id}", None, self.detail_ttl)
+
     def season_details(self, series_tmdb_id, season_number, language=None) -> dict:
         return self._get(f"/tv/{series_tmdb_id}/season/{season_number}",
                          {"language": language}, self.detail_ttl)

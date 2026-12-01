@@ -725,6 +725,11 @@ button { font: inherit; cursor: pointer; }
 .collection-preset-list { display:flex; flex-direction:column; gap:8px; margin-bottom:16px; }
 .collection-preset-row { border:1px solid var(--border); border-radius:var(--radius); padding:8px 10px; display:flex; align-items:flex-start; gap:10px; cursor:pointer; }
 .collection-preset-label { font-size:0.9rem; }
+.collection-picker-search { width:100%; margin:8px 0; }
+.collection-picker-group { margin:0 0 8px 12px; }
+.collection-preset-thumb { margin-left:auto; flex:none; width:60px; height:90px; object-fit:cover; border-radius:4px; background:var(--border); transition:transform .15s ease; transform-origin:right center; position:relative; }
+.collection-preset-thumb:hover { transform:scale(3.2); z-index:10; box-shadow:0 8px 28px rgba(0,0,0,.5); }
+@media (prefers-reduced-motion: reduce) { .collection-preset-thumb { transition:none; } }
 
 /* S9e3b: Kometa import panel */
 .kometa-import { display:flex; flex-direction:column; gap:8px; margin-bottom:16px; }

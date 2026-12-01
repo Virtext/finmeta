@@ -1,11 +1,27 @@
-"""Preset collection catalog routes (SPEC S9f2)."""
+"""Preset collection catalog (SPEC S9f2) + collection manager routes."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+import io
+import threading
+from collections import OrderedDict
+from typing import Annotated, List, Literal, Optional, Tuple
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
+from PIL import Image
+from pydantic import BaseModel, Field
 
 from finmeta.api.deps import get_ctx
 from finmeta.api.state import AppContext
-from finmeta.engine.collection_presets import KNOWN_PRESETS
+from finmeta.engine import managed_collections
+from finmeta.engine.collection_poster import (
+    DESIGN_VERSION, generated_poster, is_image, logo_poster, tmdb_poster_url,
+)
+from finmeta.engine.collection_presets import (
+    KNOWN_PRESETS, KOMETA_IMAGES_BASE, PRESET_ALIASES, SEASONAL_CALENDAR,
+)
+from finmeta.engine.net import fetch_bytes
+from finmeta.jellyfin_client.client import JellyfinError
 
 router = APIRouter(prefix="/api/collection-presets", tags=["collections"])
 
@@ -15,6 +31,10 @@ def list_collection_presets(ctx: AppContext = Depends(get_ctx)):
     """List the built-in preset collections (seasonal + chart) the operator
     can toggle on in ``Config.collection_presets``."""
     return {
+        # Part of the poster preview URLs, so a new design is not served from the browser cache.
+        "poster_design": DESIGN_VERSION,
+        # Old preset ids -> the preset that took them over (shown as that one ticked).
+        "aliases": PRESET_ALIASES,
         "presets": [
             {
                 "id": p.id,
@@ -22,10 +42,228 @@ def list_collection_presets(ctx: AppContext = Depends(get_ctx)):
                 "description": p.description,
                 "library_type": p.library_type,
                 "kind": p.kind,
+                "group": p.group,
             }
             for p in KNOWN_PRESETS.values()
+        ],
+        # Adaptive Seasonal's calendar, for the per-holiday checkboxes
+        # (Config.seasonal_disabled).
+        "holidays": [
+            {
+                "id": h.id,
+                "label": h.label,
+                "start": list(h.start),
+                "end": list(h.end),
+                "source": {"genre": "TMDb genre " + ", ".join(h.genres),
+                           "keyword": "TMDb keywords: " + ", ".join(h.keywords),
+                           "mdblist": "MDBList list (needs an MDBList key)"}[h.match]
+                          + (" + TMDb franchises" if h.tmdb_collections else ""),
+                "kometa_source": h.kometa_source,
+            }
+            for h in SEASONAL_CALENDAR
         ],
     }
 
 
-__all__ = ["router"]
+# -- poster preview (operator 2026-12-01): what a preset's poster looks like ----
+
+_PREVIEWS: "OrderedDict[tuple, bytes]" = OrderedDict()  # small in-process LRU of thumbnails
+_PREVIEW_MAX = 600
+_PREVIEWS_LOCK = threading.Lock()  # sync route: requests run on a thread pool
+
+
+def _preview_source(ctx: AppContext, preset, source: str, title: str, kicker, accent,
+                    image) -> Tuple[bytes, bool]:
+    """Full-size poster bytes the way a run would pick them, and whether the result
+    may be cached (False after a transient download failure)."""
+    if source == "kometa" and image:
+        try:
+            data = fetch_bytes(KOMETA_IMAGES_BASE + quote(image))
+            if is_image(data):
+                return data, True
+        except Exception:  # noqa: S110 -- falls back to Finmeta's own, like a run does
+            return generated_poster(title, kicker, accent), False
+    if preset is not None and preset.logo_image:  # networks: the logo a run uses first
+        try:
+            logo = fetch_bytes(KOMETA_IMAGES_BASE + quote(preset.logo_image))
+            if is_image(logo):
+                return logo_poster(logo, title), True
+        except Exception:  # noqa: S110 -- offline: the generated card, not cached
+            return generated_poster(title, kicker, accent), False
+    if preset is not None and preset.kind == "studio":
+        try:
+            tmdb = ctx.make_tmdb(ctx.config)
+            url = tmdb_poster_url(tmdb.image_base, tmdb.company_details(
+                preset.company_ids[0]).get("logo_path"), size="w500")
+            logo = fetch_bytes(url) if url else None
+            if logo and is_image(logo):
+                return logo_poster(logo, title), True
+        except Exception:  # noqa: S110 -- no TMDb key/logo: the generated card, like a run
+            pass
+    return generated_poster(title, kicker, accent), True
+
+
+@router.get("/poster")
+def preset_poster_preview(
+    ctx: AppContext = Depends(get_ctx),
+    preset: Optional[str] = None, holiday: Optional[str] = None,
+    source: Literal["generated", "kometa"] = "generated",
+    w: int = Query(240, ge=60, le=1000),
+):
+    """JPEG preview of a preset's (or holiday's) default poster from the chosen source;
+    falls back the same way a run does (Kometa has none -> Finmeta's own). Studios use
+    their TMDb logo, networks Kometa's transparent network logo."""
+    p = KNOWN_PRESETS.get(preset or "")
+    h = next((x for x in SEASONAL_CALENDAR if x.id == holiday), None)
+    if p is None and h is None:
+        raise HTTPException(status_code=404, detail="unknown preset or holiday")
+    key = (preset, holiday, source, w)
+    with _PREVIEWS_LOCK:
+        cached = _PREVIEWS.get(key)
+        if cached is not None:
+            _PREVIEWS.move_to_end(key)
+    if cached is None:
+        title, kicker, accent, image = ((h.label, "Holiday", h.accent, h.kometa_image) if h else
+                                        (p.label, p.kicker, p.accent, p.kometa_image))
+        data, cacheable = _preview_source(ctx, p if not h else None, source, title, kicker,
+                                          accent, image)
+        img = Image.open(io.BytesIO(data)).convert("RGB")
+        img.thumbnail((w, w * 3 // 2))
+        out = io.BytesIO()
+        img.save(out, "JPEG", quality=85)
+        cached = out.getvalue()
+        if not cacheable:
+            return Response(cached, media_type="image/jpeg")
+        with _PREVIEWS_LOCK:
+            _PREVIEWS[key] = cached
+            while len(_PREVIEWS) > _PREVIEW_MAX:
+                _PREVIEWS.popitem(last=False)
+    return Response(cached, media_type="image/jpeg",
+                    headers={"Cache-Control": "private, max-age=300"})
+
+
+# -- collection manager: every Jellyfin collection, not only Finmeta's --------
+
+manage_router = APIRouter(prefix="/api/collections", tags=["collections"])
+
+# Jellyfin item ids are GUIDs; validated because they go into Jellyfin URL paths.
+_ID_RE = r"^[0-9a-fA-F-]{32,36}$"
+_ID = Path(pattern=_ID_RE)
+JfId = Annotated[str, Field(pattern=_ID_RE)]
+
+
+class CreateCollection(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    ids: List[JfId] = Field(default_factory=list)
+
+
+class EditMembers(BaseModel):
+    add: List[JfId] = Field(default_factory=list)
+    remove: List[JfId] = Field(default_factory=list)
+
+
+class SetManaged(BaseModel):
+    managed: bool
+
+
+def _refuse_if_dry_run(ctx: AppContext) -> None:
+    if ctx.config.dry_run:
+        raise HTTPException(status_code=409, detail="dry_run is true -- Finmeta changes nothing "
+                            "in Jellyfin until it is set to false (Settings)")
+
+
+def _jf_call(ctx: AppContext, fn):
+    jf = ctx.make_jellyfin()
+    try:
+        return fn(jf)
+    except JellyfinError as exc:
+        raise HTTPException(status_code=502, detail=f"jellyfin error: {exc}") from exc
+    finally:
+        jf.close()
+
+
+@manage_router.get("")
+def list_collections(ctx: AppContext = Depends(get_ctx)):
+    """All collections (BoxSets) in Jellyfin, with whether Finmeta manages each."""
+    items = _jf_call(ctx, lambda jf: jf.get_items(include_item_types=["BoxSet"],
+                                                   fields="ChildCount"))
+    managed = managed_collections.load(ctx.config_dir)
+    return {"collections": sorted(
+        ({"id": it.id, "name": it.name, "child_count": it.child_count,
+          "managed": it.id in managed, "has_image": "Primary" in it.image_tags,
+          "image_tag": it.image_tags.get("Primary")} for it in items),
+        key=lambda c: c["name"].lower())}
+
+
+@manage_router.get("/{collection_id}/items")
+def collection_items(collection_id: str = _ID, ctx: AppContext = Depends(get_ctx)):
+    items = _jf_call(ctx, lambda jf: jf.get_items(parent_id=collection_id, recursive=False,
+                                                   fields=None))
+    return {"items": [{"id": it.id, "name": it.name, "type": it.type,
+                       "year": it.production_year} for it in items]}
+
+
+@manage_router.post("")
+def create_collection(body: CreateCollection, ctx: AppContext = Depends(get_ctx)):
+    _refuse_if_dry_run(ctx)
+    created = _jf_call(ctx, lambda jf: jf.create_collection(body.name.strip(), body.ids))
+    return {"ok": True, "id": created.get("Id")}
+
+
+@manage_router.post("/{collection_id}/items")
+def edit_collection_items(body: EditMembers, collection_id: str = _ID,
+                          ctx: AppContext = Depends(get_ctx)):
+    _refuse_if_dry_run(ctx)
+
+    def run(jf):
+        if body.remove:
+            jf.remove_from_collection(collection_id, body.remove)
+        if body.add:
+            jf.add_to_collection(collection_id, body.add)
+    _jf_call(ctx, run)
+    return {"ok": True}
+
+
+@manage_router.delete("/{collection_id}")
+def delete_collection(collection_id: str = _ID, ctx: AppContext = Depends(get_ctx)):
+    """Deletes the collection only -- Jellyfin keeps the movies/shows in it."""
+    _refuse_if_dry_run(ctx)
+    _jf_call(ctx, lambda jf: jf.delete_collection(collection_id))
+    managed_collections.update(ctx.config_dir, remove=[collection_id])
+    return {"ok": True}
+
+
+MAX_POSTER_BYTES = 10 * 1024 * 1024
+
+
+@manage_router.put("/{collection_id}/poster")
+async def set_poster(request: Request, collection_id: str = _ID,
+                     ctx: AppContext = Depends(get_ctx)):
+    """Your own poster (raw JPEG/PNG body). Finmeta's runs only add a poster
+    to collections that have none, so this one is kept."""
+    _refuse_if_dry_run(ctx)
+    data = await request.body()
+    if len(data) > MAX_POSTER_BYTES:
+        raise HTTPException(status_code=413, detail="poster larger than 10 MB")
+    content_type = is_image(data)
+    if content_type is None:
+        raise HTTPException(status_code=415, detail="poster must be a JPEG or PNG image")
+
+    def run(jf):
+        if jf.get_item(collection_id).type != "BoxSet":
+            raise HTTPException(status_code=400, detail="not a collection")
+        jf.upload_image(collection_id, "Primary", data, content_type)
+    _jf_call(ctx, run)
+    return {"ok": True}
+
+
+@manage_router.put("/{collection_id}/managed")
+def set_managed(body: SetManaged, collection_id: str = _ID,
+                ctx: AppContext = Depends(get_ctx)):
+    """Hand a collection to Finmeta (its runs may then sync/delete it by name) or take it back."""
+    change = {"add" if body.managed else "remove": [collection_id]}
+    managed_collections.update(ctx.config_dir, **change)
+    return {"ok": True, "managed": body.managed}
+
+
+__all__ = ["router", "manage_router"]

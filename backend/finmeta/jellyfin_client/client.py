@@ -7,6 +7,8 @@ comma-joined strings.
 """
 from __future__ import annotations
 
+import base64
+
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
@@ -294,6 +296,14 @@ class JellyfinClient:
         self._raise_for(resp)
         return resp.content, resp.headers.get("Content-Type", "application/octet-stream")
 
+    def upload_image(self, item_id: str, image_type: str, data: bytes,
+                     content_type: str) -> None:
+        """Set an item's image (Jellyfin expects the body base64-encoded)."""
+        path = f"{self.base_path}/Items/{item_id}/Images/{image_type}"
+        resp = self._client.post(path, content=base64.b64encode(data),
+                                 headers={**self._headers(), "Content-Type": content_type})
+        self._raise_for(resp)
+
     def refresh_item(self, item_id: str, *,
                      metadata_refresh_mode: str = "FullRefresh",
                      image_refresh_mode: str = "FullRefresh",
@@ -424,6 +434,12 @@ class JellyfinClient:
                       params={"ids": _join(ids)})
 
     def delete_collection(self, collection_id: str) -> None:
+        # DELETE /Items/{id} on a movie/show/episode also deletes its MEDIA
+        # FILES in Jellyfin, so refuse anything that isn't a collection.
+        item = self.get_item(collection_id)
+        if item.type != "BoxSet":
+            raise JellyfinError(
+                f"refusing to delete item {collection_id}: type {item.type!r} is not a collection")
         self._request("DELETE", f"/Items/{collection_id}")
 
     # -- playlists ----------------------------------------------------------

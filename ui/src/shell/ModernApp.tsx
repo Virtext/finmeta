@@ -13,6 +13,7 @@ import { OverlaysPage } from './OverlaysPage';
 import { ProfilesPage } from './ProfilesPage';
 import { PacksPage } from './PacksPage';
 import { AutomationPage } from './AutomationPage';
+import { CollectionsPage } from './CollectionsPage';
 import { SettingsShell } from './SettingsShell';
 import { ActivityShell } from './ActivityShell';
 import { HealthShell } from './HealthShell';
@@ -27,6 +28,7 @@ const TITLES: Record<string, string> = {
   overlays: 'Overlays',
   profiles: 'Profiles',
   packs: 'Packs',
+  collections: 'Collections',
   automation: 'Automation',
   activity: 'Activity',
   health: 'Health',
@@ -103,11 +105,12 @@ function ModernShell(): React.ReactElement {
           {section === 'overlays' && <OverlaysPage />}
           {section === 'profiles' && <ProfilesPage />}
           {section === 'packs' && <PacksPage />}
+          {section === 'collections' && <CollectionsPage />}
           {section === 'automation' && <AutomationPage />}
           {section === 'settings' && <SettingsShell />}
           {section === 'activity' && <ActivityShell />}
           {section === 'health' && <HealthShell dryRun={dryRun ?? true} />}
-          {!['overview', 'library', 'artwork', 'overlays', 'profiles', 'packs', 'automation', 'settings', 'activity', 'health'].includes(section) && (
+          {!['overview', 'library', 'artwork', 'overlays', 'profiles', 'packs', 'collections', 'automation', 'settings', 'activity', 'health'].includes(section) && (
             <NotBuiltYet title={TITLES[section] ?? section} />
           )}
         </div>

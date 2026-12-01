@@ -708,3 +708,29 @@ class TestRefreshItem:
         params = route.calls.last.request.url.params
         assert params["replaceAllImages"] == "false"
         assert params["replaceAllMetadata"] == "false"
+
+
+# ---------------------------------------------------------------------------
+# delete_collection: never a non-collection (that would delete media files)
+# ---------------------------------------------------------------------------
+
+@respx.mock
+def test_delete_collection_deletes_a_boxset():
+    respx.get(f"{BASE}/Items/c1").mock(return_value=httpx.Response(
+        200, json={"Id": "c1", "Name": "Coll", "Type": "BoxSet"}))
+    route = respx.delete(f"{BASE}/Items/c1").mock(return_value=httpx.Response(204))
+    with JellyfinClient(BASE, token="t", user_id="u") as c:
+        c.delete_collection("c1")
+    assert route.called
+
+
+@pytest.mark.parametrize("kind", ["Movie", "Series", "Episode", "Folder"])
+@respx.mock
+def test_delete_collection_refuses_non_collections(kind):
+    respx.get(f"{BASE}/Items/m1").mock(return_value=httpx.Response(
+        200, json={"Id": "m1", "Name": "Title", "Type": kind}))
+    route = respx.delete(f"{BASE}/Items/m1").mock(return_value=httpx.Response(204))
+    with JellyfinClient(BASE, token="t", user_id="u") as c:
+        with pytest.raises(JellyfinError, match="not a collection"):
+            c.delete_collection("m1")
+    assert not route.called

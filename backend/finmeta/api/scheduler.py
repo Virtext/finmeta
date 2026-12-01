@@ -143,7 +143,7 @@ def _build_jobs(context: AppContext, scheduler: BackgroundScheduler) -> None:
     cfg = context.config
     for i, sched in enumerate(cfg.schedules):
         trigger = CronTrigger.from_crontab(sched.cron)
-        if sched.libraries:
+        if sched.libraries and sched.action != "collections":
             # Explicit subset -> ONE job that runs the listed libraries one
             # after another on the single run slot. One job per library (what
             # this used to be) silently dropped every library but the first --

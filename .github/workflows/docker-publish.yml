@@ -27,6 +27,10 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository_owner }}/finmeta
+          # latest only from main: a tag push must never move it (v2.0.0, pushed with
+          # v2.1.0, overwrote latest with the older image).
+          flavor: |
+            latest=false
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}

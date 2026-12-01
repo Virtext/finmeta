@@ -16,6 +16,7 @@ const NAV: NavItem[] = [
   { id: 'overlays', label: 'Overlays', icon: 'overlays', path: '/overlays' },
   { id: 'profiles', label: 'Profiles', icon: 'profiles', path: '/profiles' },
   { id: 'packs', label: 'Packs', icon: 'packs', path: '/packs' },
+  { id: 'collections', label: 'Collections', icon: 'collections', path: '/collections' },
   { id: 'automation', label: 'Automation', icon: 'automation', path: '/automation' },
   { id: 'activity', label: 'Activity', icon: 'activity', path: '/activity' },
   // 2026-11-10: every scan group needed a modern destination, not just

@@ -20,7 +20,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from finmeta.config.models import Config, MovieLibrary, TvLibrary
 from finmeta.engine.jobs import (
@@ -30,7 +30,7 @@ from finmeta.engine.nfo import (
     DEFAULT_MOVIE_FIELDS, DEFAULT_TV_FIELDS,
     movie_nfo, nfo_owned_elsewhere, tvshow_nfo,
 )
-from finmeta.engine import trash
+from finmeta.engine import collection_poster, managed_collections, trash
 from finmeta.engine.diff import _sha256_file
 from finmeta.engine.net import fetch_bytes
 from finmeta.engine.overlay import OVERLAID_KINDS, prune_overlay_cache, read_overlay_cache
@@ -236,9 +236,93 @@ def _maybe_lock_artwork(fw: FileWrite, item_id: str, config_dir: Path,
 
 # -- API actions (idempotent) -------------------------------------------------
 
-def _apply_api_action(action: ApiAction, jf: JellyfinClient) -> int:
-    """Execute one ApiAction idempotently. Returns the number of API calls made."""
+class CollectionNotManaged(Exception):
+    """A same-named Jellyfin collection exists that Finmeta did not create (N3)."""
+
+
+def _remember(created: object, managed: Set[str]) -> None:
+    cid = created.get("Id") if isinstance(created, dict) else None
+    if cid:
+        managed.add(cid)
+
+
+def _poster_sig(action: ApiAction) -> str:
+    """What Finmeta would put on this collection; a change means "redraw ours"."""
+    parts = [collection_poster.DESIGN_VERSION, action.name, action.poster_kometa_url,
+             action.poster_url, action.poster_logo_url, action.poster_kicker, action.poster_accent]
+    return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def _fetch_image(url: str, what: str) -> Optional[bytes]:
+    try:
+        data = fetch_bytes(url)
+        return data if collection_poster.is_image(data) else None
+    except Exception as exc:  # fall back to the next source
+        logger.info("%s fetch failed (%s): %s", what, url, exc)
+        return None
+
+
+def _collection_poster_bytes(action: ApiAction, name: str) -> Tuple[bytes, str]:
+    for url, what in ((action.poster_kometa_url, "Kometa poster"),
+                      (action.poster_url, "TMDb collection poster")):
+        data = _fetch_image(url, what) if url else None
+        if data:
+            return data, collection_poster.is_image(data) or "image/jpeg"
+    logo = _fetch_image(action.poster_logo_url, "logo") if action.poster_logo_url else None
+    if logo:
+        return collection_poster.logo_poster(logo, name), "image/jpeg"
+    return (collection_poster.generated_poster(name, action.poster_kicker, action.poster_accent),
+            "image/jpeg")
+
+
+def _ensure_collection_posters(actions: Sequence[ApiAction], jf: JellyfinClient,
+                               managed: Set[str], config_dir: Path) -> Tuple[int, List[str]]:
+    """Give every Finmeta-managed collection from this run a poster if it has
+    none yet (operator 2026-11-30), or redraw one FINMETA set when the design or
+    source changed (2026-12-01; managed_collections.load_posters). A poster set by
+    anyone else -- the user's upload, Jellyfin -- is never replaced.
+    Returns (API calls made, warning messages)."""
+    wanted = {a.name: a for a in actions if a.kind == "collection"}
+    if not wanted:
+        return 0, []
+    records = managed_collections.load_posters(config_dir)
+    uploaded: Dict[str, str] = {}
+    warnings: List[str] = []
+    for coll in jf.get_collections():
+        action = wanted.get(coll.name)
+        if action is None or coll.id not in managed:
+            continue
+        sig, tag, rec = _poster_sig(action), coll.image_tags.get("Primary"), records.get(coll.id)
+        if tag and not (rec and rec.get("tag") == tag and rec.get("sig") != sig):
+            continue  # someone else's poster, or ours and still current
+        try:
+            data, ctype = _collection_poster_bytes(action, coll.name)
+            jf.upload_image(coll.id, "Primary", data, ctype)
+            uploaded[coll.id] = sig
+        except Exception as exc:
+            warnings.append(f"collection poster upload failed for {coll.name!r}: {exc}")
+    if uploaded:  # remember the tags Jellyfin gave our uploads
+        for coll in jf.get_collections():
+            if coll.id in uploaded and coll.image_tags.get("Primary"):
+                records[coll.id] = {"tag": coll.image_tags["Primary"], "sig": uploaded[coll.id]}
+        managed_collections.save_posters(config_dir, records)
+    return len(uploaded), warnings  # uploads; the re-listing is not counted
+
+
+def _apply_api_action(action: ApiAction, jf: JellyfinClient, managed: Set[str]) -> int:
+    """Execute one ApiAction idempotently. Returns the number of API calls made.
+
+    ``managed`` holds the ids of collections Finmeta owns (see
+    engine.managed_collections); it is updated in place on create/delete. A
+    same-named collection NOT in it is never modified (CollectionNotManaged).
+    """
     calls = 0
+    if action.kind == "collection":
+        found = jf.get_collection_by_name(action.name)
+        if found is not None and found.id not in managed:
+            raise CollectionNotManaged(
+                f"collection {action.name!r} exists in Jellyfin but was not created by "
+                "Finmeta -- left untouched (Collections page: 'Let Finmeta manage')")
     if action.kind == "collection" and action.action == "sync":
         # S9f2: full membership reconciliation, used by preset collections.
         # Unlike the "create" branch below (additive-only), this removes
@@ -246,15 +330,16 @@ def _apply_api_action(action: ApiAction, jf: JellyfinClient) -> int:
         # outright once it would have zero members (e.g. a seasonal preset
         # outside its active month) instead of leaving an empty collection
         # behind -- recreated automatically next time add_ids is non-empty.
-        existing = jf.get_collection_by_name(action.name)
+        existing = found
         wanted = set(action.add_ids)
         if existing is None:
             if wanted:
-                jf.create_collection(action.name, action.add_ids)
+                _remember(jf.create_collection(action.name, action.add_ids), managed)
                 calls += 1
         else:
             if not wanted:
                 jf.delete_collection(existing.id)
+                managed.discard(existing.id)
                 calls += 1
             else:
                 current = {it.id for it in jf.get_items(parent_id=existing.id, recursive=False)}
@@ -267,10 +352,10 @@ def _apply_api_action(action: ApiAction, jf: JellyfinClient) -> int:
                     jf.add_to_collection(existing.id, list(add_ids))
                     calls += 1
     elif action.kind == "collection":
-        existing = jf.get_collection_by_name(action.name)
+        existing = found
         if existing is None and action.action == "create":
             if action.add_ids:
-                jf.create_collection(action.name, action.add_ids)
+                _remember(jf.create_collection(action.name, action.add_ids), managed)
                 calls += 1
         elif existing is not None:
             cid = existing.id
@@ -564,19 +649,36 @@ def apply_plan(
         log_many(db_path, run_id, item_log_entries)
 
     # -- 3: API actions -----------------------------------------------------
+    managed = managed_collections.load(config_dir) if plan.api_actions else set()
     for action in plan.api_actions:
+        before = set(managed)
         try:
-            n = _apply_api_action(action, jf)
+            n = _apply_api_action(action, jf, managed)
             result.api_calls += n
             manifest.api_actions.append(action.model_dump())
             record(manifest, config_dir=config_dir)  # keep the manifest complete (B2)
             log(db_path, run_id, "info",
                 f"api {action.action} {action.kind} {action.name!r} calls={n}")
+        except CollectionNotManaged as exc:
+            logger.warning("%s", exc)
+            log(db_path, run_id, "warn", str(exc))
         except Exception as exc:
             msg = f"api action failed {action.name!r}: {exc}"
             logger.error(msg)
             result.errors.append(msg)
             log(db_path, run_id, "error", msg)
+        if managed != before:
+            managed_collections.update(config_dir, add=managed - before,
+                                       remove=before - managed)
+    if plan.api_actions:
+        try:
+            n, warns = _ensure_collection_posters(plan.api_actions, jf, managed, config_dir)
+        except Exception as exc:  # listing failed; posters are cosmetic
+            n, warns = 0, [f"collection posters skipped: {exc}"]
+        result.api_calls += n
+        for w in warns:
+            logger.warning("%s", w)
+            log(db_path, run_id, "warn", w)
 
     # -- 4+5: per-item refresh + poll --------------------------------------
     # Only refresh/poll items that actually had an image or theme-song file

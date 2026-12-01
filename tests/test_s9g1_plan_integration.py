@@ -170,6 +170,21 @@ class TestTvStatusForItem:
         assert out.status == "ended"
         client.episodes.assert_called_once_with(7)
 
+    def test_matched_item_carries_next_episode_date(self):
+        client = MagicMock()
+        client.episodes.return_value = [
+            {"seasonNumber": 1, "episodeNumber": 1, "airDateUtc": "2020-01-01T00:00:00Z",
+             "hasFile": True, "monitored": True, "finaleType": None},
+            {"seasonNumber": 1, "episodeNumber": 2, "airDateUtc": "2099-01-08T00:00:00Z",
+             "hasFile": False, "monitored": True, "finaleType": None},
+            {"seasonNumber": 1, "episodeNumber": 3, "airDateUtc": "2099-01-15T00:00:00Z",
+             "hasFile": False, "monitored": True, "finaleType": None},
+        ]
+        index = {"111": (client, {"id": 7, "status": "continuing", "tvdbId": 111,
+                                  "nextAiring": "2099-01-08T00:00:00Z"})}
+        out = _tv_status_for_item(self._item(111), index, None)
+        assert (out.status, out.date) == ("upcoming_episode", "2099-01-08")
+
     def test_client_error_degrades_to_none(self):
         client = MagicMock()
         client.episodes.side_effect = RuntimeError("timeout")

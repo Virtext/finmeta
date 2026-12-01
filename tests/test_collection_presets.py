@@ -246,7 +246,7 @@ class TestSyncApiAction:
         jf = MagicMock()
         jf.get_collection_by_name.return_value = None
         action = ApiAction(action="sync", kind="collection", name="Halloween", add_ids=["m1"])
-        calls = _apply_api_action(action, jf)
+        calls = _apply_api_action(action, jf, {"coll1"})
         jf.create_collection.assert_called_once_with("Halloween", ["m1"])
         assert calls == 1
 
@@ -255,7 +255,7 @@ class TestSyncApiAction:
         existing = MagicMock(id="coll1")
         jf.get_collection_by_name.return_value = existing
         action = ApiAction(action="sync", kind="collection", name="Halloween", add_ids=[])
-        calls = _apply_api_action(action, jf)
+        calls = _apply_api_action(action, jf, {"coll1"})
         jf.delete_collection.assert_called_once_with("coll1")
         jf.create_collection.assert_not_called()
         jf.add_to_collection.assert_not_called()
@@ -265,7 +265,7 @@ class TestSyncApiAction:
         jf = MagicMock()
         jf.get_collection_by_name.return_value = None
         action = ApiAction(action="sync", kind="collection", name="Halloween", add_ids=[])
-        calls = _apply_api_action(action, jf)
+        calls = _apply_api_action(action, jf, {"coll1"})
         jf.create_collection.assert_not_called()
         jf.delete_collection.assert_not_called()
         assert calls == 0
@@ -277,7 +277,7 @@ class TestSyncApiAction:
         jf.get_items.return_value = [MagicMock(id="a"), MagicMock(id="b")]
         action = ApiAction(action="sync", kind="collection", name="Halloween",
                           add_ids=["b", "c"])
-        calls = _apply_api_action(action, jf)
+        calls = _apply_api_action(action, jf, {"coll1"})
         jf.remove_from_collection.assert_called_once_with("coll1", ["a"])
         jf.add_to_collection.assert_called_once_with("coll1", ["c"])
         assert calls == 2
@@ -288,7 +288,7 @@ class TestSyncApiAction:
         jf.get_collection_by_name.return_value = existing
         jf.get_items.return_value = [MagicMock(id="a")]
         action = ApiAction(action="sync", kind="collection", name="Halloween", add_ids=["a"])
-        calls = _apply_api_action(action, jf)
+        calls = _apply_api_action(action, jf, {"coll1"})
         jf.remove_from_collection.assert_not_called()
         jf.add_to_collection.assert_not_called()
         assert calls == 0

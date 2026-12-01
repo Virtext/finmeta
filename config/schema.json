@@ -948,13 +948,14 @@
       "properties": {
         "action": {
           "default": "plan",
-          "description": "What the schedule does: plan (dry-run), apply, or scan.",
+          "description": "What the schedule does: plan (dry-run), apply, scan, or collections.",
           "enum": [
             "plan",
             "apply",
-            "scan"
+            "scan",
+            "collections"
           ],
-          "help": "`plan` = build the WritePlan without writing anything (safe, default); `apply` = actually write files and call the Jellyfin API. `apply` is refused while `dry_run` is true. `scan` = run the library health scanner (read-only, so it works regardless of `dry_run`); its results appear on the Health page.",
+          "help": "`plan` = build the WritePlan without writing anything (safe, default); `apply` = actually write files and call the Jellyfin API. `apply` is refused while `dry_run` is true. `scan` = run the library health scanner (read-only, so it works regardless of `dry_run`); its results appear on the Health page. `collections` = update only the Jellyfin collections (presets and your own), across all libraries, with no artwork/NFO work -- much faster than a full apply; refused while `dry_run` is true; `libraries` is ignored.",
           "title": "Action",
           "type": "string"
         },
@@ -1467,9 +1468,20 @@
       "title": "Backup Retention Days",
       "type": "integer"
     },
+    "collection_posters": {
+      "default": "generated",
+      "description": "Default poster source for preset collections.",
+      "enum": [
+        "generated",
+        "kometa"
+      ],
+      "help": "`generated` = Finmeta draws a title card (studios get their TMDb logo, networks Kometa's transparent network logo, franchises TMDb's own poster). `kometa` = use Kometa's ready-made collection posters (Kometa-Team/Default-Images on GitHub, downloaded by this server when a collection needs one) where Kometa has one, else the generated one. Changing it updates posters Finmeta set itself on the next run; a poster you uploaded yourself is never replaced.",
+      "title": "Collection Posters",
+      "type": "string"
+    },
     "collection_presets": {
       "description": "Active built-in preset collection ids (S9f2).",
-      "help": "Ids of built-in preset collections to keep active (e.g. `adaptive_seasonal`, `top_popular_movies`) \u2014 see the Collections tab for the full catalog. `adaptive_seasonal` drives a whole calendar of holiday collections (Valentine's Day, Mother's/Father's Day, Halloween, Thanksgiving, Christmas), each only present in Jellyfin during its own window and deleted automatically outside it (recreated next time it's active); chart presets (Top 50 Popular, Highest Rated) are always kept in sync. Applies automatically to every enabled library of the matching type \u2014 no per-library selection needed. Only evaluated on a full (all-libraries) plan/apply, not a single-library or single-item run.",
+      "help": "Ids of built-in preset collections to keep active (e.g. `adaptive_seasonal`, `top_popular_movies`) \u2014 see the Collections tab for the full catalog. `adaptive_seasonal` drives a whole calendar of holiday collections (New Year's, Valentine's Day, Easter, Halloween, Christmas and more; switch single ones off with `seasonal_disabled`), each only present in Jellyfin during its own window and deleted automatically outside it (recreated next time it's active); chart presets (Top 50 Popular, Highest Rated) are always kept in sync. Applies automatically to every enabled library of the matching type \u2014 no per-library selection needed. Only evaluated on a full (all-libraries) plan/apply, not a single-library or single-item run.",
       "items": {
         "type": "string"
       },
@@ -1584,6 +1596,15 @@
         "$ref": "#/$defs/Schedule"
       },
       "title": "Schedules",
+      "type": "array"
+    },
+    "seasonal_disabled": {
+      "description": "Holidays the Adaptive Seasonal Collections preset skips.",
+      "help": "Holiday ids (e.g. `labor_day`, `veterans_day`) that `adaptive_seasonal` should NOT create. Every other holiday in the calendar is on. A holiday you switch off has its Jellyfin collection removed on the next full apply. Easiest to change with the holiday checkboxes on the Collections page.",
+      "items": {
+        "type": "string"
+      },
+      "title": "Seasonal Disabled",
       "type": "array"
     },
     "server": {

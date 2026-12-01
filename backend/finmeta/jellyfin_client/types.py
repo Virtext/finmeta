@@ -88,6 +88,8 @@ class Item:
     lock_data: bool = False
     genres: List[str] = field(default_factory=list)
     studios: List[str] = field(default_factory=list)
+    # Only serialized when ItemFields "ChildCount" is asked for (collection manager).
+    child_count: Optional[int] = None
 
     @classmethod
     def _parse_int(cls, v) -> Optional[int]:
@@ -127,6 +129,7 @@ class Item:
             community_rating=cls._parse_rating(d.get("CommunityRating")),
             critic_rating=cls._parse_rating(d.get("CriticRating")),
             media_source_count=cls._parse_int(d.get("MediaSourceCount")),
+            child_count=cls._parse_int(d.get("ChildCount")),
             overview=d.get("Overview"),
             production_year=cls._parse_int(d.get("ProductionYear")),
             official_rating=d.get("OfficialRating"),

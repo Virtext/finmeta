@@ -49,6 +49,16 @@ class ApiAction(BaseModel):
     target_id: Optional[str] = None
     add_ids: List[str] = Field(default_factory=list)
     remove_ids: List[str] = Field(default_factory=list)
+    # Collection poster when the collection has none yet (TMDb URL; None =
+    # generated title card). See engine.collection_poster.
+    poster_url: Optional[str] = None
+    # Studio collections: a TMDb company logo, drawn onto a plain poster.
+    poster_logo_url: Optional[str] = None
+    # Generated card styling (heading, "#RRGGBB" accent) and, with
+    # collection_posters "kometa", a Kometa Default-Images poster tried first.
+    poster_kicker: Optional[str] = None
+    poster_accent: Optional[str] = None
+    poster_kometa_url: Optional[str] = None
 
 
 class UnmatchedItem(BaseModel):
@@ -84,6 +94,9 @@ class ItemPlan(BaseModel):
     format_counts: Dict[str, str] = Field(
         default_factory=dict,
         description="K9 rule-key counts per category for this item's overlays.")
+    # ISO date behind tv_status (e.g. the next episode's air date) -- only for
+    # the "Currently Airing" collection; kept out of the plan JSON.
+    tv_status_date: Optional[str] = Field(default=None, exclude=True)
     tv_status: Optional[str] = Field(
         default=None,
         description="S9g1/K7a: computed TV show status from Sonarr (e.g. 'new_season_soon'), "
