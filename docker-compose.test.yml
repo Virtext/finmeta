@@ -15,3 +15,36 @@ services:
       - ./.jf-test/cache:/cache
       - ./fixture/library:/media
     restart: "no"
+  # Phase 0 spike (2026-12-02): Emby and Silo next to the test Jellyfin.
+  # Fixture is read-only here; Finmeta writes sidecars, the servers only read.
+  finmeta-emby:
+    image: emby/embyserver:latest
+    container_name: finmeta-emby
+    environment:
+      - UID=99
+      - GID=100
+      - TZ=Etc/UTC
+    ports:
+      - "8098:8096"
+    volumes:
+      - ./.emby-test/config:/config
+      - ./fixture/library:/media:ro
+    restart: "no"
+
+  # Silo is pre-release (no versioned tags yet); SECRET_KEY lives in the
+  # gitignored .silo-test/.env. Web UI on 8099, Jellyfin-compat API on 8100.
+  finmeta-silo:
+    image: ghcr.io/silo-server/silo-server:latest
+    container_name: finmeta-silo
+    env_file: ./.silo-test/.env
+    environment:
+      - PUID=99
+      - PGID=100
+      - TZ=Etc/UTC
+    ports:
+      - "8099:8080"
+      - "8100:8096"
+    volumes:
+      - ./.silo-test/config:/config
+      - ./fixture/library:/mnt/media:ro
+    restart: "no"

@@ -4,6 +4,7 @@ import {
 } from '../api';
 import type { ActivityResp, ActivityRun, HelpResp, JobResp } from '../types';
 import HelpIcon from './HelpIcon';
+import { useServerInfo } from '../serverCaps';
 
 interface Props {
   onBack: () => void;
@@ -63,6 +64,7 @@ function when(iso: string | null): string {
 }
 
 export default function ActivityPage({ onBack, onOpenHealth }: Props) {
+  const server = useServerInfo().name;
   const [data, setData] = useState<ActivityResp | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -297,7 +299,7 @@ export default function ActivityPage({ onBack, onOpenHealth }: Props) {
             {data.runs.length === 0 && (
               <p className="muted">
                 No runs recorded yet. Plan, apply and scan runs all show up here —
-                including ones started by a schedule or by Jellyfin's webhook.
+                including ones started by a schedule or by {server}'s webhook.
               </p>
             )}
 

@@ -8,10 +8,12 @@ import { getCollectionPresets, getConfig, putConfig, startRun, getJob,
 import type { JobResp } from '../types';
 import * as YAML from 'js-yaml';
 import CustomCollections from './CustomCollections';
+import { useServerInfo } from '../serverCaps';
 
 const TERMINAL = new Set(['ok', 'partial', 'error', 'refused']);
 
 export default function CollectionsPanel() {
+  const server = useServerInfo().name;
   const [presets, setPresets] = useState<CollectionPresetInfo[]>([]);
   const [active, setActive] = useState<string[]>([]);
   const [holidays, setHolidays] = useState<SeasonalHolidayInfo[]>([]);
@@ -187,7 +189,7 @@ export default function CollectionsPanel() {
     <div className="collections-panel">
       <h3>Collections</h3>
       <p className="field-hint muted" style={{ marginTop: 0 }}>
-        Built-in preset collections, created and kept in sync in Jellyfin via the Jellyfin API
+        Built-in preset collections, created and kept in sync in {server} via the {server} API
         (no collection.nfo). Tick any number on at once.
       </p>
 
@@ -221,7 +223,7 @@ export default function CollectionsPanel() {
 
       <h4>Seasonal</h4>
       <p className="field-hint muted">
-        One toggle drives a whole calendar of holidays — each becomes its own Jellyfin collection,
+        One toggle drives a whole calendar of holidays — each becomes its own {server} collection,
         only during its own window, removed automatically outside it and recreated next time.
       </p>
       <div className="collection-preset-list">
@@ -233,7 +235,7 @@ export default function CollectionsPanel() {
             Choose holidays ({holidays.length - holidays.filter((h) => disabled.includes(h.id)).length} of {holidays.length} on)
           </summary>
           <p className="field-hint muted">
-            Unticking a holiday removes its Jellyfin collection on the next full apply.
+            Unticking a holiday removes its {server} collection on the next full apply.
             Marked * = Finmeta's own TMDb-keyword match (Kometa uses IMDb lists for these, which
             IMDb blocks for servers), so expect a few odd picks.
           </p>
@@ -291,7 +293,7 @@ export default function CollectionsPanel() {
       <p className="field-hint muted">
         Matched on TMDb's production companies for each title, movies and shows alike —
         new releases join on the next full apply. Each gets the studio's logo as its poster;
-        upload your own on the In Jellyfin tab (Poster…) and Finmeta keeps it.
+        upload your own on the In {server} tab (Poster…) and Finmeta keeps it.
       </p>
       {picker('studios', 'studios', studios)}
 

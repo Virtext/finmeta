@@ -227,6 +227,10 @@ def test_jellyfin_test_uses_base_path_verify_ssl_timeout(ctx, monkeypatch):
     assert captured["url"] == "http://home.example.com/jellyfin/System/Info"
     assert captured["timeout"] == 12.5
     assert captured["verify"] is False
+    # Emby answers under /emby, like EmbyClient
+    ctx._cfg = ctx.config.model_copy(update={"server": new_server.model_copy(update={"type": "emby"})})
+    assert p.test(ctx)["ok"] is True
+    assert captured["url"] == "http://home.example.com/jellyfin/emby/System/Info"
 
 
 # ---------------------------------------------------------------------------
@@ -781,3 +785,88 @@ def test_api_services_status_reports_enabled_provider_result(client):
     assert by_name["jellyfin"]["enabled"] is True
     assert by_name["jellyfin"]["ok"] is False
     assert "no Jellyfin API key" in by_name["jellyfin"]["error"]
+
+
+@pytest.mark.parametrize("url, v2_status, ok, error", [
+    ("http://silo:8096", 200, True, None),
+    ("http://silo:8096", 401, False, "Silo web URL: HTTP 401, Silo rejected the API key. "
+                                     "Use an admin API key from Silo (it starts with sa_)."),
+    ("http://silo:8096", 500, False, "Silo web URL: HTTP 500"),
+    ("", 200, False, "no URL set (Silo: its Jellyfin-compatible port)")])
+def test_silo_test_checks_both_ports(ctx, monkeypatch, url, v2_status, ok, error):
+    import finmeta.providers as prov
+    from finmeta.config.models import ServerConfig
+    monkeypatch.setenv("SILO_API_KEY", "sa_x")
+    ctx._cfg = ctx.config.model_copy(update={"server": ServerConfig(
+        url=url, type="silo", silo_api_url="http://silo:8080/")})
+    calls = []
+
+    class _Resp:
+        def __init__(self, code):
+            self.status_code = code
+        def json(self):
+            return {"Version": "1", "api_major": api_major}
+
+    def fake_time_get(u, **kw):
+        calls.append((u, kw.get("headers")))
+        if u.endswith("/api/v2/system/info"):  # Silo answers this one without a key
+            return _Resp(200), 5
+        return _Resp(v2_status if "/api/v2/" in u else 200), 5
+
+    api_major = 2
+    monkeypatch.setattr(prov, "_time_get", fake_time_get)
+    result = get_provider(ctx, "jellyfin").test(ctx)
+    assert (result["ok"], result["error"]) == (ok, error)
+    if url:
+        assert ("http://silo:8080/api/v2/admin/catalog/items",
+                {"Authorization": "Bearer sa_x"}) in calls
+    if url and ok:  # an API major Finmeta was not built for is refused with a clear message
+        api_major = 3
+        result = get_provider(ctx, "jellyfin").test(ctx)
+        assert not result["ok"]
+        assert "API v3" in result["error"] and "supports Silo API v2 only" in result["error"]
+
+
+@pytest.mark.parametrize("server_type, info, error", [
+    ("emby", {"Id": "b2d9e6c9-1237-5add-a687-5dae547ece33", "ProductName": "Jellyfin Server"},
+     "this URL is a Silo server, but Server type is Emby"),
+    ("jellyfin", {"Id": "42c87a2d", "ServerName": "x"}, "this URL is an Emby server, but Server type is Jellyfin"),
+    ("jellyfin", {"Id": "42c87a2d5fa541e2", "ProductName": "Jellyfin Server"}, None),
+    ("silo", {"Version": "1"}, None)])  # nothing to tell from: no false alarm
+def test_server_type_mismatch(server_type, info, error, monkeypatch):
+    import finmeta.providers as prov
+    from types import SimpleNamespace
+
+    class _Resp:
+        status_code = 200
+        def json(self):
+            return info
+    monkeypatch.setattr(prov, "_time_get", lambda u, **kw: (_Resp(), 1))
+    srv = SimpleNamespace(type=server_type, verify_ssl=True, timeout=5)
+    assert prov._server_type_mismatch("http://h", srv) == error
+
+
+def test_media_server_provider_is_labelled_by_server_type(ctx):
+    from finmeta.config.models import ServerConfig
+    ctx._cfg = ctx.config.model_copy(update={"server": ServerConfig(url="http://e", type="emby")})
+    assert get_provider(ctx, "jellyfin").label == "Emby"
+
+
+def test_mdblist_test_checks_the_key_on_user_not_the_open_root(ctx, monkeypatch):
+    """The API root answers 200 to anyone (measured 2026-12-03); /user answers 403 to a bad key."""
+    import finmeta.providers as prov
+    monkeypatch.setenv("MDBLIST_KEY", "k-123")
+    calls = []
+
+    class _Resp:
+        def __init__(self, code):
+            self.status_code = code
+
+    def fake_time_get(u, **kw):
+        calls.append((u, kw.get("headers"), kw.get("params")))
+        return _Resp(403), 5
+
+    monkeypatch.setattr(prov, "_time_get", fake_time_get)
+    result = get_provider(ctx, "mdblist").test(ctx)
+    assert (result["ok"], result["error"]) == (False, "HTTP 403")
+    assert calls == [("https://api.mdblist.com/user", None, {"apikey": "k-123"})]

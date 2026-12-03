@@ -83,6 +83,11 @@ def _first_item_streams(item: Dict[str, Any]) -> List[Dict[str, Any]]:
     return []
 
 class JellyfinClient:
+    # finmeta.media_server.MediaServer; names = rows of docs/SERVER_CAPABILITIES.md
+    capabilities = frozenset({
+        "item_paths", "sidecar_images", "nfo_lockdata", "image_upload", "collections",
+        "playlists", "item_refresh", "item_unlock", "scheduled_tasks"})
+
     def __init__(self, base_url: str, *, token: Optional[str] = None,
                  user_id: Optional[str] = None, timeout: float = 30.0,
                  base_path: Optional[str] = None, verify_ssl: bool = True,
@@ -259,11 +264,13 @@ class JellyfinClient:
             if start >= page.total_record_count:
                 return
 
-    def get_item(self, item_id: str) -> Item:
+    def _get_item_dto(self, item_id: str) -> dict:
         self._ensure_user_id()
-        d = self._request("GET", f"/Items/{item_id}",
-                          params=self._params(userId=self.user_id))
-        return Item.from_dict(d or {})
+        return self._request("GET", f"/Items/{item_id}",
+                             params=self._params(userId=self.user_id)) or {}
+
+    def get_item(self, item_id: str) -> Item:
+        return Item.from_dict(self._get_item_dto(item_id))
 
     def get_image_bytes(self, item_id: str, image_type: str, *,
                         index: int = 0,
@@ -290,7 +297,10 @@ class JellyfinClient:
         """
         path = f"{self.base_path}/Items/{item_id}/Images/{image_type}/{index}"
         params = {"maxWidth": max_width, "quality": 90} if max_width else None
-        resp = self._client.get(path, headers=self._headers(), params=params)
+        # Silo's Jellyfin port answers 302 to its own /api/v2/artwork/...; unfollowed, the
+        # UI got an empty body and showed "no artwork" for every item.
+        resp = self._client.get(path, headers=self._headers(), params=params,
+                                follow_redirects=True)
         if resp.status_code == 404:
             return None
         self._raise_for(resp)
@@ -325,12 +335,12 @@ class JellyfinClient:
         body, so it gets the item's own full DTO back with only LockData
         changed -- the same round trip Jellyfin's metadata editor does.
         """
-        self._ensure_user_id()
-        dto = self._request("GET", f"/Items/{item_id}",
-                            params=self._params(userId=self.user_id)) or {}
+        dto = self._get_item_dto(item_id)
         if not dto.get("LockData"):
             return
         dto["LockData"] = False
+        # Read-only; echoing it back makes newer Jellyfin answer HTTP 500.
+        dto.pop("Trickplay", None)
         self._request("POST", f"/Items/{item_id}", json=dto)
 
     def series_children(self, series_id: str) -> List[Item]:

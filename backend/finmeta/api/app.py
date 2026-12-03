@@ -161,6 +161,9 @@ def _install_middleware(app: FastAPI) -> None:
         response = await call_next(request)
         for k, v in _SECURITY_HEADERS.items():
             response.headers.setdefault(k, v)
+        if response.headers.get("content-type", "").startswith("text/html"):
+            # index.html names the hashed bundle: revalidate it, or an update keeps showing the old UI.
+            response.headers.setdefault("Cache-Control", "no-cache")
         return response
 
 

@@ -18,6 +18,13 @@ of this docstring claimed no template was required without mentioning the
 checkbox that makes that true; ``webhook_receive`` now names the setting in
 its own skip message for an empty body.
 
+Emby (2.3.0, measured against Emby 4.10 on 2026-12-03): its built-in Webhooks
+notifier (Settings > Notifications > Webhooks, no Premiere needed) posts JSON
+like ``{"Event": "library.new", "Item": {"Id": ..., "Type": ...}}`` -- no
+``NotificationType``/``ItemId``. Both shapes are read; the token URL is the
+same. Its "Send test notification" posts ``"Event": "system.notificationtest"``
+(``/Webhooks/Sample`` shows ``system.webhooktest``), answered and logged as received.
+
 The receiving path (``POST /api/webhooks/jellyfin/{token}``) is reachable
 without a Finmeta session (Jellyfin's webhook plugin can't log in) --
 see ``app._is_public``. Its own token is the only gate, so it must never be
@@ -191,11 +198,19 @@ async def webhook_receive(
         return {"ok": True, "skipped": "unexpected payload shape"}
 
     notif = _get_ci(body, "NotificationType")
+    item_id = _get_ci(body, "ItemId")
+    event = _get_ci(body, "Event")  # Emby's webhook shape, see module docstring
+    if isinstance(event, str) and notif is None:
+        if event.lower() in ("system.notificationtest", "system.webhooktest"):
+            logger.info("webhook: test notification received")
+            return {"ok": True, "skipped": "test notification received"}
+        item = _get_ci(body, "Item")
+        notif = "ItemAdded" if event.lower() == "library.new" else event
+        item_id = _get_ci(item, "Id") if isinstance(item, dict) else None
     if not isinstance(notif, str) or notif.lower() != "itemadded":
         logger.info("webhook: skipped (ignored notification type %r)", notif)
         return {"ok": True, "skipped": f"ignored notification type {notif!r}"}
 
-    item_id = _get_ci(body, "ItemId")
     if not item_id:
         logger.info("webhook: skipped (no ItemId in payload)")
         return {"ok": True, "skipped": "no ItemId in payload"}

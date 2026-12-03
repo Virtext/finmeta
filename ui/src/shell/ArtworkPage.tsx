@@ -6,6 +6,7 @@ import type { BadgeTone } from '../ui';
 import { fixFindingsBatched, getFindings, getLatestScan, startScan } from '../api';
 import type { ScanFinding } from '../types';
 import { navigate } from './router';
+import { srv, useServerInfo } from '../serverCaps';
 
 // SPEC_S14_UI.md phase P4: "Artwork page" does NOT re-build candidate
 // compare/lock/apply -- shell/LibraryPage.tsx's item route already has all
@@ -45,6 +46,7 @@ const FIX_LABELS: Record<string, string> = {
 };
 
 export function ArtworkPage({ dryRun }: { dryRun: boolean }): React.ReactElement {
+  const server = useServerInfo().name;
   const { push } = useToast();
   const [scanId, setScanId] = useState<string | null | undefined>(undefined); // undefined = loading
   const [findings, setFindings] = useState<ScanFinding[] | null>(null);
@@ -102,7 +104,7 @@ export function ArtworkPage({ dryRun }: { dryRun: boolean }): React.ReactElement
         if (started) parts.push(`${started} item${started === 1 ? '' : 's'} being re-applied`);
         if (r.no_better?.length) parts.push(`${r.no_better.length} have no larger image at any source`);
         if (r.no_source?.length) parts.push(`${r.no_source.length} have no such image at any source`);
-        if (refreshed) parts.push(`${refreshed} Jellyfin refresh requested`);
+        if (refreshed) parts.push(`${refreshed} ${server} refresh requested`);
         if (failed) parts.push(`${failed} failed`);
         push({ message: `${parts.join(' · ') || 'Nothing to do'}. Rescan to confirm.` });
         setSelected(new Set());
@@ -136,7 +138,7 @@ export function ArtworkPage({ dryRun }: { dryRun: boolean }): React.ReactElement
       ) : scanId === null ? (
         <EmptyState icon="search" title="No scan yet" description="Run one to see artwork problems here." action={<Button onClick={runScan} loading={scanning}>Scan now</Button>} />
       ) : findings!.length === 0 ? (
-        <EmptyState icon="artwork" title="No artwork problems found" description="Every title has a poster, backdrop and logo Jellyfin can see." />
+        <EmptyState icon="artwork" title="No artwork problems found" description={`Every title has a poster, backdrop and logo ${server} can see.`} />
       ) : (
         <>
           <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 14 }}>
@@ -188,7 +190,7 @@ export function ArtworkPage({ dryRun }: { dryRun: boolean }): React.ReactElement
                       <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-faint)' }}>{f.library}</span>
                       <Badge tone={severityTone(f.severity)}>{f.severity}</Badge>
                     </div>
-                    <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)', marginTop: 2 }}>{describe(f)}</div>
+                    <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)', marginTop: 2 }}>{srv(describe(f))}</div>
                   </div>
                   <div>
                     {fixable(f) && (
@@ -197,7 +199,7 @@ export function ArtworkPage({ dryRun }: { dryRun: boolean }): React.ReactElement
                         disabled={(f.fix_kind === 'apply_item' || f.fix_kind === 'candidate_picker') && dryRun}
                         onClick={() => submitFix([f])}
                       >
-                        {FIX_LABELS[f.fix_kind]}
+                        {srv(FIX_LABELS[f.fix_kind] ?? '')}
                       </Button>
                     )}
                     {f.fix_kind === 'candidate_picker' && f.item_id && (

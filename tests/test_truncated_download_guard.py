@@ -259,3 +259,27 @@ class TestExecutorHashMismatch:
 
         assert (result.files_written, result.files_unchanged, result.errors) == (0, 1, [])
         assert store.get_lock("mov001", "backdrop")["sha256"] == real_sha
+
+    def test_a_plain_poster_takes_the_cdns_other_bytes_and_heals_its_lock(
+            self, tmp_path: Path, monkeypatch):
+        """2026-12-02: the CDN served the other variant of a locked plain
+        (un-badged) poster; it was refused as if it were a lost overlay render."""
+        from finmeta.api.overrides import OverrideStore
+        real = _jpeg((3, 3, 3))
+        _serve(monkeypatch, _Resp(real, {"content-length": str(len(real))}))
+        cfg_dir = tmp_path / "config"
+        cfg_dir.mkdir()
+        target = tmp_path / "media" / "poster.jpg"
+        ref = "https://example/p.jpg"
+        plan = _plan(target, "poster", ref, "c" * 64)
+        plan.items[0].files[0].meta = {"lock_ref": ref, "lock_sha256": "c" * 64}
+        store = OverrideStore(cfg_dir / "overrides.db")
+        store.set_lock("mov001", "poster", ref, "c" * 64)
+
+        result = apply_plan(plan, "r1", _config(tmp_path), MagicMock(), MagicMock(),
+                            config_dir=cfg_dir, db_path=tmp_path / "jobs.db",
+                            poll_timeout=0.1)
+
+        assert target.read_bytes() == real
+        assert (result.files_written, result.errors) == (1, [])
+        assert store.get_lock("mov001", "poster")["sha256"] == hashlib.sha256(real).hexdigest()

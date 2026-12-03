@@ -10,6 +10,7 @@ import { getJellyfinLibraries, getConfig, putConfig, runPosterRotationNow, start
 import type { JfLibrary } from '../api';
 import * as YAML from 'js-yaml';
 import { downloadProfile, pickFile, profileMatchesLibrary, readProfileFile } from '../profileFile';
+import { useServerInfo } from '../serverCaps';
 
 // Same terminal-status set used by LegacyApp.tsx's run pollers.
 const TERMINAL = new Set(['ok', 'partial', 'error', 'refused']);
@@ -21,6 +22,7 @@ const MOVIE_ARTWORK_KINDS = ['poster', 'backdrop', 'logo', 'landscape'] as const
 const TV_ARTWORK_KINDS = ['poster', 'backdrop', 'logo', 'season_posters', 'episode_thumbs'] as const;
 
 export default function ProfilesPanel({ onSaved, onEditInOverlays }: Props) {
+  const server = useServerInfo().name;
   const [jlibs, setJlibs] = useState<JfLibrary[]>([]);
   const [profiles, setProfiles] = useState<Record<string, any>>({});
   const [assignments, setAssignments] = useState<Record<string, string | null>>({});
@@ -360,7 +362,7 @@ export default function ProfilesPanel({ onSaved, onEditInOverlays }: Props) {
     if (!window.confirm(
       `Remove “${libName}” from config.yml entirely (not just disable it)? `
       + `Any collections/playlists/schedules that reference it are removed too. `
-      + `Nothing in Jellyfin or on disk is touched.`)) return;
+      + `Nothing in ${server} or on disk is touched.`)) return;
     const ok = await saveConfigWith((doc) => {
       if (doc.libraries) delete doc.libraries[libName];
       if (Array.isArray(doc.collections)) {
@@ -442,7 +444,7 @@ export default function ProfilesPanel({ onSaved, onEditInOverlays }: Props) {
       </div>
       {(removeErr['ALL'] || removeErr['RUN:ALL']) && <div className="field-msg err">{removeErr['ALL'] || removeErr['RUN:ALL']}</div>}
       <table className="profiles-table">
-        <thead><tr><th>Library (Jellyfin)</th><th>Managed by Finmeta</th><th>Profile</th><th>Active elements</th><th></th></tr></thead>
+        <thead><tr><th>Library ({server})</th><th>Managed by Finmeta</th><th>Profile</th><th>Active elements</th><th></th></tr></thead>
         <tbody>
           {jlibs.map((l) => {
             const profName = assignments[l.name];
@@ -510,7 +512,7 @@ export default function ProfilesPanel({ onSaved, onEditInOverlays }: Props) {
             );
           })}
           {jlibs.length === 0 && (
-            <tr><td colSpan={5} className="field-hint muted">No Jellyfin libraries reachable.</td></tr>
+            <tr><td colSpan={5} className="field-hint muted">No {server} libraries reachable.</td></tr>
           )}
         </tbody>
       </table>
@@ -547,7 +549,7 @@ export default function ProfilesPanel({ onSaved, onEditInOverlays }: Props) {
             );
           })}
           {jlibs.length === 0 && (
-            <tr><td colSpan={2} className="field-hint muted">No Jellyfin libraries reachable.</td></tr>
+            <tr><td colSpan={2} className="field-hint muted">No {server} libraries reachable.</td></tr>
           )}
         </tbody>
       </table>
@@ -659,7 +661,7 @@ export default function ProfilesPanel({ onSaved, onEditInOverlays }: Props) {
           <h3>Stale config entries</h3>
           <p className="field-hint muted" style={{ marginTop: 0 }}>
             These library names are in config.yml but don’t match any library currently on your
-            Jellyfin server (e.g. renamed/removed there, or left over from an old default config).
+            {server} server (e.g. renamed/removed there, or left over from an old default config).
             They still show up as tabs/entries around the app with nothing real behind them.
             Disabling isn’t enough to clear that — remove the entry entirely.
           </p>

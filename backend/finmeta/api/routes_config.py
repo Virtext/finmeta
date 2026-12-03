@@ -16,6 +16,7 @@ router = APIRouter(prefix="/api", tags=["config"])
 def get_config(ctx: AppContext = Depends(get_ctx)) -> dict:
     from finmeta.api.config_warnings import config_warnings
     from finmeta.config.secretspec import valid_api_key_ref
+    from finmeta.media_server import server_capabilities
 
     parsed = ctx.config.model_dump()
     # S9f1b step 4: flag media-app instances whose api_key reference is not a
@@ -32,6 +33,7 @@ def get_config(ctx: AppContext = Depends(get_ctx)) -> dict:
         "yaml": ctx.config_text(),
         "parsed": parsed,
         "warnings": config_warnings(ctx.config, ctx.secrets),
+        "server_capabilities": sorted(server_capabilities(ctx.config.server.type)),
     }
 
 

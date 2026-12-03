@@ -10,6 +10,7 @@ import HelpIcon from './HelpIcon';
 import DuplicateCompareView from './DuplicateCompare';
 import DuplicateTrash from './DuplicateTrash';
 import StatsPanel from './StatsPanel';
+import { srv, useServerInfo } from '../serverCaps';
 
 interface Props {
   libraries: LibraryView[];
@@ -205,6 +206,7 @@ const FIX_LABELS: Record<string, string> = {
 };
 
 export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork, group, onGroup }: Props) {
+  const server = useServerInfo().name;
   const [scope, setScope] = useState<string>('');            // '' = all libraries
   const [deep, setDeep] = useState(false);                   // tier 2
   const [latest, setLatest] = useState<LatestScanResp | null>(null);
@@ -381,7 +383,7 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork, g
       const parts: string[] = [];
       if (started) parts.push(`${started} apply run started`);
       if (queued) parts.push(`${queued} queued`);
-      if (refreshed) parts.push(`${refreshed} Jellyfin refresh requested`);
+      if (refreshed) parts.push(`${refreshed} ${server} refresh requested`);
       if (unlocked) parts.push(`repair started for ${unlocked} series (progress in Activity)`);
       if (unlockBusy) parts.push(unlockBusy.error!);
       if (failed) parts.push(`${failed} failed`);
@@ -504,7 +506,7 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork, g
             <h3>No scan yet</h3>
             <p className="muted">
               A scan walks the configured libraries and reports what is missing or wrong:
-              artwork Finmeta can write, posters Jellyfin has not picked up, duplicate
+              artwork Finmeta can write, posters {server} has not picked up, duplicate
               titles, and libraries with no path mapping. Nothing is written until you
               click a fix.
             </p>
@@ -619,7 +621,7 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork, g
                   <span className="health-group-caret">
                     {collapsed.has(code) ? '▸' : '▾'}
                   </span>
-                  {checkLabel(code)}
+                  {srv(checkLabel(code))}
                   <HelpIcon help={helpFor(`feature.scan.${rows[0].group}`)} />
                   <span className="muted health-group-count">{rows.length}</span>
                   <span className={`health-sev sev-${rows[0].severity}`}>
@@ -675,7 +677,7 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork, g
                               <span className="badge skipped">fix submitted — rescan to confirm</span>
                             )}
                           </div>
-                          <div className="health-row-desc">{describe(f)}</div>
+                          <div className="health-row-desc">{srv(describe(f))}</div>
                           {detailLines(f).map((line, i) => (
                             <div className="health-row-path muted" key={i}>{line}</div>
                           ))}
@@ -696,7 +698,7 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork, g
                                 : undefined}
                               onClick={() => submitFix([f])}
                             >
-                              {FIX_LABELS[f.fix_kind]}
+                              {srv(FIX_LABELS[f.fix_kind] ?? '')}
                             </button>
                           )}
                           {f.fix_kind === 'candidate_picker' && f.item_id && onPickArtwork && (
@@ -714,7 +716,7 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork, g
                             </a>
                           )}
                           {f.fix_kind === 'external' && !f.detail?.sonarr
-                            && f.item_id && jellyfinUrl && (
+                            && f.item_id && jellyfinUrl && server === 'Jellyfin' && (
                             <a
                               className="btn"
                               href={`${jellyfinUrl}/web/#/details?id=${encodeURIComponent(f.item_id)}`}

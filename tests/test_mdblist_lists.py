@@ -1,8 +1,7 @@
 """Tests for the MDBList "list items" client (S9g2/K7b) — respx-mocked, fake
-host, no network. See sources/mdblist_lists.py's module docstring: the exact
-response shape is NOT independently verified against a live MDBList API key
-(none available), so these tests exercise the defensive parsing against
-several plausible shapes rather than one assumed-correct fixture.
+host, no network. Row shapes from real MDBList data (see REAL_ROWS) plus the
+defensive variants; the API itself has not been called with a real key yet
+(see sources/mdblist_lists.py), so the variant tests stay.
 """
 from __future__ import annotations
 
@@ -148,3 +147,53 @@ def test_limit_sent_as_query_param():
         side_effect=_capture)
     fetch_list_items(URL, "key", base_url=FAKE, limit=10)
     assert seen["limit"] == "10"
+
+
+# Three rows as MDBList really serves them (public JSON of the list Finmeta's Christmas
+# collection uses, fetched 2026-12-03; titles replaced): TMDb id in "id", rank in steps of 1000.
+REAL_ROWS = [
+    {"id": 1137888, "rank": 1000, "adult": 0, "title": "Holiday movie 1", "tvdbid": 362654,
+     "imdb_id": "tt16995302", "mediatype": "movie", "release_year": 2026},
+    {"id": 1567605, "rank": 2000, "adult": 0, "title": "Holiday movie 2", "tvdbid": 370629,
+     "imdb_id": "tt38773219", "mediatype": "movie", "release_year": 2026},
+    {"id": 1261825, "rank": 3000, "adult": 0, "title": "Holiday movie 3", "tvdbid": 359644,
+     "imdb_id": "tt31998881", "mediatype": "movie", "release_year": 2025},
+]
+
+
+@respx.mock
+def test_real_mdblist_rows_give_tmdb_ids_and_ranks_from_one():
+    respx.get(f"{FAKE}/lists/someuser/top-watched-movies-of-the-week/items").mock(
+        return_value=httpx.Response(200, json={"movies": REAL_ROWS[::-1], "shows": []}))
+    out = fetch_list_items(URL, "key", base_url=FAKE)
+    assert [(o.rank, o.tmdb_id, o.imdb_id) for o in out] == [
+        (1, 1137888, "tt16995302"), (2, 1567605, "tt38773219"), (3, 1261825, "tt31998881")]
+
+
+@respx.mock
+def test_ranks_count_per_media_type():
+    respx.get(f"{FAKE}/lists/someuser/top-watched-movies-of-the-week/items").mock(
+        return_value=httpx.Response(200, json={
+            "movies": [{"id": 1, "rank": 1000, "mediatype": "movie"}],
+            "shows": [{"id": 2, "rank": 1000, "mediatype": "show"},
+                      {"id": 3, "rank": 2000, "mediatype": "show"}]}))
+    out = fetch_list_items(URL, "key", base_url=FAKE)
+    assert {(o.tmdb_id, o.rank) for o in out} == {(1, 1), (2, 1), (3, 2)}
+
+
+@respx.mock
+def test_pages_until_x_has_more_is_false_and_stops_at_limit():
+    calls = []
+
+    def _page(request):
+        offset = int(request.url.params["offset"])
+        calls.append((offset, int(request.url.params["limit"])))
+        rows = [{"id": n, "rank": n * 1000, "mediatype": "movie"} for n in range(offset + 1, offset + 3)]
+        return httpx.Response(200, json=rows, headers={"X-Has-More": "true" if offset < 4 else "false"})
+
+    respx.get(f"{FAKE}/lists/someuser/top-watched-movies-of-the-week/items").mock(side_effect=_page)
+    assert [o.tmdb_id for o in fetch_list_items(URL, "key", base_url=FAKE)] == [1, 2, 3, 4, 5, 6]
+    assert [c[0] for c in calls] == [0, 2, 4]
+    calls.clear()
+    assert len(fetch_list_items(URL, "key", base_url=FAKE, limit=3)) == 3
+    assert calls == [(0, 3), (2, 1)]

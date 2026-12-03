@@ -17,7 +17,8 @@ from typing import Callable, Dict, List, Optional
 from finmeta.config.loading import ConfigError, load_config
 from finmeta.config.models import Config
 from finmeta.engine.plan import WritePlan
-from finmeta.jellyfin_client import JellyfinClient, PathMapper
+from finmeta.jellyfin_client import PathMapper
+from finmeta.media_server import MediaServer, make_media_server
 from finmeta.sources.factory import build_sources
 from finmeta.sources.tmdb import TmdbClient
 
@@ -332,13 +333,9 @@ class AppContext:
         return _resolve_secret(self._cfg, self.secrets, name)
 
     # -- client factories ---------------------------------------------------
-    def make_jellyfin(self, cfg: Optional[Config] = None) -> JellyfinClient:
+    def make_jellyfin(self, cfg: Optional[Config] = None) -> MediaServer:
         cfg = cfg or self._cfg
-        srv = cfg.server
-        return JellyfinClient(
-            srv.url, token=self.resolve_secret("jellyfin_api_key"),
-            timeout=srv.timeout, base_path=srv.base_path, verify_ssl=srv.verify_ssl,
-        )
+        return make_media_server(cfg.server, self.resolve_secret("jellyfin_api_key"))
 
     def make_tmdb(self, cfg: Optional[Config] = None) -> TmdbClient:
         cfg = cfg or self._cfg

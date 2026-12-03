@@ -186,3 +186,17 @@ def test_network_preview_draws_the_kometa_network_logo(live, monkeypatch):
         routes_collections.KOMETA_IMAGES_BASE + "network/logos/The%20CW.png"]
     px = Image.open(io.BytesIO(r.content)).convert("RGB").getpixel((120, 180))  # logo centre
     assert px[1] > px[0] and px[1] > px[2]  # the green logo is on the poster
+
+
+def test_a_server_without_collections_gets_409_not_a_crash(live):
+    c, jf, cfg = live
+    jf.capabilities = frozenset({"item_paths"})  # Silo level A
+    r = c.get("/api/collections")
+    assert r.status_code == 409 and "does not support collections" in r.json()["detail"]
+    jf.get_items.assert_not_called()
+
+
+def test_config_reports_the_server_capabilities(live):
+    c, jf, cfg = live
+    caps = c.get("/api/config").json()["server_capabilities"]
+    assert "collections" in caps and caps == sorted(caps)

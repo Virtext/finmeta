@@ -679,6 +679,16 @@ class TestGetImageBytes:
         assert result == (b"\xff\xd8fake-jpeg", "image/jpeg")
 
     @respx.mock
+    def test_follows_a_redirect_to_the_image(self):
+        """Silo's Jellyfin port redirects image requests to /api/v2/artwork/..."""
+        respx.get(f"{BASE}/Items/abc/Images/Primary/0").mock(
+            return_value=httpx.Response(302, headers={"Location": "/api/v2/artwork/abc.webp"}))
+        respx.get(f"{BASE}/api/v2/artwork/abc.webp").mock(
+            return_value=httpx.Response(200, content=b"RIFFwebp", headers={"Content-Type": "image/webp"}))
+        with JellyfinClient(BASE, token="tok", user_id="uid") as c:
+            assert c.get_image_bytes("abc", "Primary") == (b"RIFFwebp", "image/webp")
+
+    @respx.mock
     def test_404_returns_none_not_an_error(self):
         """A missing image is normal library state, not a failure."""
         respx.get(f"{BASE}/Items/abc/Images/Logo/0").mock(

@@ -135,7 +135,7 @@ def test_health(client):
     assert r.status_code == 200
     body = r.json()
     assert body["status"] == "ok"
-    assert body["version"] == "2.2.0"
+    assert body["version"] == "2.3.0"
     assert body["dry_run"] is True
     assert body["active_run"] is None
     assert body["active_run_scope"] is None
@@ -278,6 +278,18 @@ def test_item_image_404_when_jellyfin_has_none(client, context):
 
     r = client.get("/api/items/item-1/image?kind=logo")
     assert r.status_code == 404
+
+
+def test_item_image_empty_body_is_404_not_a_cached_200(client, context):
+    from unittest.mock import MagicMock
+    mock_jf = MagicMock()
+    mock_jf.get_image_bytes.return_value = (b"", "application/octet-stream")
+    mock_jf.close.return_value = None
+    context.make_jellyfin = lambda cfg=None: mock_jf
+
+    r = client.get("/api/items/item-1/image?kind=poster")
+    assert r.status_code == 404
+    assert "max-age" not in r.headers.get("cache-control", "")
 
 
 def test_item_image_unknown_kind_is_400(client):
@@ -770,14 +782,24 @@ def test_proxy_bad_token(client):
 # run routes
 # ---------------------------------------------------------------------------
 
-def test_run_start_plan(client, context):
+def test_run_start_plan(client, context, monkeypatch):
+    import threading
+    # Deterministic: wait for the worker to release the slot, not a fixed sleep
+    # (0.3 s failed under load, 2026-12-02).
+    released = threading.Event()
+    release = context.release_run
+
+    def _release(run_id):
+        release(run_id)
+        released.set()
+
+    monkeypatch.setattr(context, "release_run", _release)
     r = client.post("/api/runs", json={"action": "plan"})
     assert r.status_code == 202
     body = r.json()
     assert body["status"] == "running"
     assert "job_id" in body
-    # Wait for the worker to finish (it should be fast with a fake plan)
-    time.sleep(0.3)
+    assert released.wait(30), "the plan worker never released the run slot"
     # Slot should be released
     assert context.active_run is None
 

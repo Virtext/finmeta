@@ -303,15 +303,68 @@ _IMDB_DATASETS_DEF = dict(
 )
 
 
+def _server_type_mismatch(base: str, server) -> Optional[str]:
+    """Which server answers at ``base`` (/System/Info/Public, measured 2026-12-02): Emby sends no
+    ProductName; Silo's Id is a dashed UUID, Jellyfin's 32 bare hex digits. None when it matches
+    ``server.type`` or cannot be told."""
+    try:
+        r, _ = _time_get(base + "/System/Info/Public", verify=server.verify_ssl,
+                         timeout=server.timeout)
+        info = r.json() if r.status_code == 200 else {}
+    except Exception:  # noqa: BLE001 -- the main test reports connection problems
+        return None
+    if not isinstance(info, dict) or not info.get("Id"):
+        return None
+    found = ("emby" if not info.get("ProductName")
+             else "silo" if "-" in str(info.get("Id", "")) else "jellyfin")
+    if found == server.type:
+        return None
+    article = "an" if found == "emby" else "a"
+    return f"this URL is {article} {found.capitalize()} server, but Server type is {server.type.capitalize()}"
+
+
+def _silo_api_error(ctx, server, key: str) -> Optional[str]:
+    """Silo's web port (/api/v2): where Finmeta gets real file paths and triggers refreshes."""
+    from finmeta.jellyfin_client.silo import silo_api_problem
+    api = str(server.silo_api_url).rstrip("/") + "/api/v2"
+    try:
+        r, _ = _time_get(api + "/system/info", verify=server.verify_ssl, timeout=server.timeout)
+        if r.status_code != 200:
+            return f"Silo web URL: HTTP {r.status_code}"
+        problem = silo_api_problem(r.json())
+    except Exception as exc:  # noqa: BLE001
+        return f"Silo web URL: {ctx.redact(str(exc))}"
+    if problem:
+        return problem
+    try:
+        r, _ = _time_get(api + "/admin/catalog/items",
+                         params={"limit": 1}, headers={"Authorization": f"Bearer {key}"},
+                         verify=server.verify_ssl, timeout=server.timeout)
+    except Exception as exc:  # noqa: BLE001
+        return f"Silo web URL: {ctx.redact(str(exc))}"
+    if r.status_code in (401, 403):  # /system/info above needs no key, so this is the key
+        return (f"Silo web URL: HTTP {r.status_code}, Silo rejected the API key. Use an admin "
+                "API key from Silo (it starts with sa_).")
+    return None if r.status_code == 200 else f"Silo web URL: HTTP {r.status_code}"
+
+
 def _test_jellyfin(ctx) -> Dict[str, Any]:
     from finmeta.jellyfin_client import JellyfinClient
     from finmeta.jellyfin_client.client import normalize_base_path
     key = ctx.resolve_secret("jellyfin_api_key")
+    server = ctx.config.server
     if not key:
         return {"ok": False, "latency_ms": None, "version": None,
-                "error": "no Jellyfin API key set"}
-    server = ctx.config.server
+                "error": f"no {server.type.capitalize()} API key set"}
+    if not (server.url or "").strip():
+        return {"ok": False, "latency_ms": None, "version": None, "error": "no URL set"
+                + (" (Silo: its Jellyfin-compatible port)" if server.type == "silo" else "")}
     base = (server.url or "").rstrip("/") + normalize_base_path(server.base_path)
+    if server.type == "emby":
+        base += "/emby"  # same prefix as EmbyClient
+    mismatch = _server_type_mismatch(base, server)
+    if mismatch:
+        return {"ok": False, "latency_ms": None, "version": None, "error": mismatch}
     try:
         r, ms = _time_get(
             base + "/System/Info",
@@ -320,8 +373,9 @@ def _test_jellyfin(ctx) -> Dict[str, Any]:
             timeout=server.timeout,
         )
         if r.status_code == 200:
-            return {"ok": True, "latency_ms": ms,
-                    "version": r.json().get("Version"), "error": None}
+            err = _silo_api_error(ctx, server, key) if server.type == "silo" else None
+            return {"ok": err is None, "latency_ms": ms,
+                    "version": None if err else r.json().get("Version"), "error": err}
         return {"ok": False, "latency_ms": ms, "version": None,
                 "error": f"HTTP {r.status_code}"}
     except Exception as exc:  # noqa: BLE001
@@ -354,7 +408,8 @@ def _test_mdblist(ctx) -> Dict[str, Any]:
         return {"ok": False, "latency_ms": None, "version": None,
                 "error": "no MDBList API key set"}
     try:
-        r, ms = _time_get("https://api.mdblist.com/", params={"apikey": key})
+        # /user checks the key (403 for a wrong one); the API root answers 200 to anyone.
+        r, ms = _time_get("https://api.mdblist.com/user", params={"apikey": key})
         if r.status_code == 200:
             return {"ok": True, "latency_ms": ms, "version": "mdblist", "error": None}
         return {"ok": False, "latency_ms": ms, "version": None,
@@ -464,7 +519,8 @@ def build_providers(ctx) -> List[Provider]:
 
         out.append(Provider(
             name=name,
-            label=d["label"],
+            # the media server is shown by its real name (Emby/Silo), not always "Jellyfin"
+            label=cfg.server.type.capitalize() if name == "jellyfin" else d["label"],
             kind=d["kind"],
             requires_key=d["requires_key"],
             capabilities=d["capabilities"],

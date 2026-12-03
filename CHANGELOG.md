@@ -4,6 +4,37 @@ What changed in each Finmeta release, written for the people running it.
 Each version also has a page under [Releases](https://github.com/Virtext/finmeta/releases),
 built from this file, and a matching Docker image: `ghcr.io/virtext/finmeta:<version>`.
 
+## [2.3.0] - 2026-12-03
+
+Finmeta now works with Emby and Silo as well as Jellyfin. This release also adds a setup guide and clearer help texts, and fixes MDBList lists that matched nothing.
+
+### New
+- **Emby support.** Pick the server type in Settings › Local services › Media server. Artwork, NFOs, overlays, collections, playlists and undo work the same as on Jellyfin. The API key can come from `EMBY_API_KEY`.
+- **Silo support.** Finmeta reads items on Silo's Jellyfin-compatible port and gets the real file paths, refreshes and collections from Silo's web API (`/api/v2`). Movies, shows, seasons and episodes are covered. Playlists and webhooks are not available with Silo. The API key can come from `SILO_API_KEY`.
+- **Silo API version check.** Silo's `/api/v2` is pre-release. Finmeta checks its API version before the first call and stops with a clear message if Silo moves to a version Finmeta does not know.
+- **Webhook from Emby.** A new title in Emby is applied as soon as Emby adds it, the same as with Jellyfin. Settings › Local services › Webhook shows the steps for your server.
+- **Setup guide.** A new page in the sidebar takes you from a fresh install to the first safe apply, step by step, with separate instructions for Jellyfin, Emby and Silo. It includes path mappings for each server type.
+
+### Improved
+- **Help texts.** All 183 (i) texts were reviewed. 32 were rewritten: no internal codes, no outdated history, and a recommended value where the choice matters.
+- **Texts name your server.** Labels, error messages and help texts say Emby or Silo when that is your server, not always Jellyfin.
+- **Connection test** says when the URL belongs to another server type. For Silo it checks both ports.
+- **Settings warns** when the local path of a path mapping does not exist.
+- **The new interface is the default** when a browser has not picked one. A browser that chose the classic interface keeps it.
+- **MDBList connection test** now checks the key itself. It used to say OK for any key.
+
+### Fixed
+- **MDBList lists matched nothing.** Finmeta did not find the TMDb id in MDBList's list rows, so Trending lists and the Christmas collection stayed empty. Ranks and lists longer than 500 titles are also handled now.
+- Unlocking a movie on newer Jellyfin versions could fail with HTTP 500 (Finmeta sent back the read-only trickplay data).
+- On Emby, a new `theme.mp3` was not found until Emby rescanned the folder. Finmeta now tells Emby about the folder too.
+- **Typing in a Settings field threw the cursor to the end.** Each keystroke saved the whole config, so adding `http://` in front of a server URL was close to impossible. Text and number fields now save when you leave the field or press Enter.
+- The Silo connection test said only "HTTP 401" when Silo rejected the API key. It now says the key was rejected and that Silo needs an admin key (starting with `sa_`).
+- An empty poster answer was cached by the browser for an hour. It is now a plain "no image".
+
+### Known limits
+- **Undo restores files only.** Collections and playlists a run created stay on the server. Delete collections on the Collections page, playlists on the server.
+- **Season posters with overlay badges.** Images built between 2026-11-18 and 2026-11-21 could put overlay badges on season posters. Finmeta does not remove them by itself. Undo the run that wrote them, or pick a new poster for the season in the library view.
+
 ## [2.2.0] - 2026-12-01
 
 A big update for collections: they have their own page now, with many new ready-made collections and a poster for each.

@@ -35,11 +35,9 @@ def _load_creds_env(cfg) -> Optional[str]:
 
 
 def _make_jellyfin(cfg, token: str):
-    """Create an authenticated JellyfinClient."""
-    from finmeta.jellyfin_client import JellyfinClient
-    srv = cfg.server
-    jf = JellyfinClient(srv.url, token=token, timeout=srv.timeout,
-                        base_path=srv.base_path, verify_ssl=srv.verify_ssl)
+    """Create an authenticated media-server client (``server.type``)."""
+    from finmeta.media_server import make_media_server
+    jf = make_media_server(cfg.server, token)
     users = jf._request("GET", "/Users") or []
     user_id = users[0]["Id"] if users else None
     if user_id:
@@ -88,7 +86,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
     try:
         plan = build_plan(
             cfg, jf, tmdb, sources,
-            library=args.library, item_id=args.item,
+            library=args.library, item_id=args.item, config_dir=_config_dir(args.config),
         )
     except Exception as exc:
         print(f"plan error: {exc}", file=sys.stderr)

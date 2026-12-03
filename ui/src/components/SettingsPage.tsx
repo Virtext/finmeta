@@ -12,6 +12,7 @@ import ProfilesPanel from './ProfilesPanel';
 import SchedulesPanel from './SchedulesPanel';
 import TrendingPanel from './TrendingPanel';
 import CollectionsPanel from './CollectionsPanel';
+import { refreshServerInfo } from '../serverCaps';
 import type { RatingSourcesResp } from '../api';
 import type {
   HelpResp, Provider, SecretView, SecretsResp, ServiceTestResult,
@@ -159,12 +160,18 @@ function ResetButton({ onClick }: { onClick: () => void }) {
 }
 
 function ConfigField({
-  label, help, value, onChange, type = 'text', placeholder, onReset,
+  label, help, value, onChange, type = 'text', placeholder, onReset, min, max,
 }: {
   label: string; help?: string; value: any;
   onChange: (v: string) => void; type?: string; placeholder?: string;
-  onReset?: () => void;
+  onReset?: () => void; min?: number; max?: number;
 }) {
+  // Text is saved on blur/Enter, not per keystroke: `value` only changes after the config
+  // PUT returns, so a controlled input reverted mid-typing and threw the caret to the end.
+  const saved = value == null ? '' : String(value);
+  const [draft, setDraft] = useState(saved);
+  useEffect(() => setDraft(saved), [saved]);
+  const commit = () => { if (draft !== saved) onChange(draft); };
   return (
     <div className="field-row">
       <label className="field-label">
@@ -181,13 +188,26 @@ function ConfigField({
         <input
           className="login-input config-input"
           type={type}
-          value={value == null ? '' : String(value)}
+          min={min}
+          max={max}
+          value={draft}
           placeholder={placeholder}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => { if (e.key === 'Enter') commit(); }}
         />
       )}
     </div>
   );
+}
+
+const SERVER_NAMES: Record<string, string> = { jellyfin: 'Jellyfin', emby: 'Emby', silo: 'Silo' };
+/** Display name of the configured media server (server.type). */
+const serverName = (cfg: any): string => SERVER_NAMES[cfg?.server?.type] ?? 'Jellyfin';
+
+/** The media server key's label follows server.type (its env var does too: config.models). */
+function serverSecret(sec: SecretView, name: string): SecretView {
+  return sec.name === 'jellyfin_api_key' ? { ...sec, short: `${name} API key` } : sec;
 }
 
 function SecretField({
@@ -271,7 +291,22 @@ function TestButton({ service }: { service: string }) {
   );
 }
 
-function WebhookSection() {
+function WebhookSection({ server }: { server: string }) {
+  if (server !== 'Jellyfin' && server !== 'Emby') {
+    return (
+      <div className="field-row" style={{ flexDirection: 'column', alignItems: 'stretch', marginTop: 12 }}>
+        <label className="field-label">Webhook (auto-apply on new content)</label>
+        <div className="field-hint muted">
+          Available with Jellyfin and Emby. With {server}, new content is picked up by the
+          scheduled runs.
+        </div>
+      </div>
+    );
+  }
+  return <JellyfinWebhookSection emby={server === 'Emby'} />;
+}
+
+function JellyfinWebhookSection({ emby }: { emby: boolean }) {
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [freshUrl, setFreshUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -311,21 +346,32 @@ function WebhookSection() {
     <div className="field-row" style={{ flexDirection: 'column', alignItems: 'stretch', marginTop: 12 }}>
       <label className="field-label">
         Webhook (auto-apply on new content)
-        <span className="muted" title="Jellyfin can call Finmeta the moment a new movie or episode is added, instead of waiting for the next scheduled run.">ⓘ</span>
+        <span className="muted" title={`${emby ? 'Emby' : 'Jellyfin'} can call Finmeta the moment a new movie or episode is added, instead of waiting for the next scheduled run.`}>ⓘ</span>
       </label>
       <div className="field-hint muted">
-        Requires Jellyfin's <strong>Webhook</strong> plugin: add a Generic destination with the
-        URL below, enable "Item Added" for the libraries Finmeta manages, and tick{' '}
-        <strong>"Send All Properties"</strong> — without it the plugin posts an empty body and
-        nothing happens (no payload template is needed as long as that box is ticked). Only
-        Movies/Episodes in a library with "Managed by Finmeta" on are applied; everything else
-        is ignored. If a run is already in progress, the item is queued and applied right after.
+        {emby ? (
+          <>
+            In Emby, open Settings › Notifications › <strong>Webhooks</strong> (built in, no
+            plugin needed), paste the URL below, set the request type to{' '}
+            <strong>application/json</strong> and tick <strong>"New Media Added"</strong>.
+            "Send Test Notification" should then show up in Finmeta's log as received.
+          </>
+        ) : (
+          <>
+            Requires Jellyfin's <strong>Webhook</strong> plugin: add a Generic destination with
+            the URL below, enable "Item Added" for the libraries Finmeta manages, and tick{' '}
+            <strong>"Send All Properties"</strong> — without it the plugin posts an empty body
+            and nothing happens (no payload template is needed as long as that box is ticked).
+          </>
+        )}{' '}
+        Only Movies/Episodes in a library with "Managed by Finmeta" on are applied; everything
+        else is ignored. If a run is already in progress, the item is queued and applied right after.
       </div>
       {freshUrl && (
         <div className="field-msg ok" style={{ wordBreak: 'break-all' }}>
           {freshUrl}
           <div className="field-hint muted">Copy this now — it is shown only once. Paste it into
-            Jellyfin's webhook destination URL field.</div>
+            {emby ? " Emby's webhook URL field." : " Jellyfin's webhook destination URL field."}</div>
         </div>
       )}
       <div className="secret-row">
@@ -577,6 +623,7 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
   // S9d2-fix2 step 5c: a field whose value comes from an env var (e.g. the
   // Jellyfin key via server.api_key_env) is shown locked with the env var name.
   const jellyfinKey = secrets?.secrets['jellyfin_api_key'] ?? null;
+  const server = serverName(configParsed);
 
   const rDryRun = resetHandler(['dry_run'], 'dry_run');
   const rLanguage = resetHandler(['language'], 'language');
@@ -604,19 +651,14 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
       </div>
       )}
       {visible('language') && (
-      <div className="field-row">
-        <label className="field-label">
-          language <HelpIcon help={helpFor('language')} />
-          {rLanguage && <ResetButton onClick={rLanguage} />}
-        </label>
-        <input
-          className="login-input config-input"
-          type="text"
-          value={configParsed?.language ?? ''}
-          placeholder="en-US"
-          onChange={(e) => void saveConfigPatch(['language'], e.target.value).catch(() => {})}
-        />
-      </div>
+      <ConfigField
+        label="language"
+        help={helpFor('language')}
+        value={configParsed?.language ?? ''}
+        placeholder="en-US"
+        onChange={(v) => void saveConfigPatch(['language'], v).catch(() => {})}
+        onReset={rLanguage}
+      />
       )}
       {/* S9d4a: global artwork selection preset + top_n */}
       {visible('artwork_selection.preset') && (
@@ -636,18 +678,14 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
       </div>
       )}
       {visible('artwork_selection.top_n') && (
-      <div className="field-row">
-        <label className="field-label">
-          artwork_selection.top_n <HelpIcon help={helpFor('artwork_selection.top_n')} />
-          {rArtTopN && <ResetButton onClick={rArtTopN} />}
-        </label>
-        <input
-          className="login-input config-input"
-          type="number" min={1} max={20}
-          value={configParsed?.artwork_selection?.top_n ?? 3}
-          onChange={(e) => void saveConfigPatch(['artwork_selection', 'top_n'], Math.max(1, Number(e.target.value) || 1)).catch(() => {})}
-        />
-      </div>
+      <ConfigField
+        label="artwork_selection.top_n"
+        help={helpFor('artwork_selection.top_n')}
+        type="number" min={1} max={20}
+        value={configParsed?.artwork_selection?.top_n ?? 3}
+        onChange={(v) => void saveConfigPatch(['artwork_selection', 'top_n'], Math.max(1, Number(v) || 1)).catch(() => {})}
+        onReset={rArtTopN}
+      />
       )}
       {/* 2026-10-26: jellyfin_api removed (Jellyfin kept re-asserting a local
           poster/backdrop/logo file over an API-uploaded one) -- sidecar is
@@ -662,18 +700,14 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
       )}
       {/* S9d5: backup trash retention (days a superseded backup is kept before deletion) */}
       {visible('backup_retention_days') && (
-      <div className="field-row">
-        <label className="field-label">
-          backup_retention_days <HelpIcon help={helpFor('backup_retention_days')} />
-          {rBackupRetention && <ResetButton onClick={rBackupRetention} />}
-        </label>
-        <input
-          className="login-input config-input"
-          type="number" min={0} max={365}
-          value={configParsed?.backup_retention_days ?? 14}
-          onChange={(e) => void saveConfigPatch(['backup_retention_days'], Math.max(0, Number(e.target.value) || 0)).catch(() => {})}
-        />
-      </div>
+      <ConfigField
+        label="backup_retention_days"
+        help={helpFor('backup_retention_days')}
+        type="number" min={0} max={365}
+        value={configParsed?.backup_retention_days ?? 14}
+        onChange={(v) => void saveConfigPatch(['backup_retention_days'], Math.max(0, Number(v) || 0)).catch(() => {})}
+        onReset={rBackupRetention}
+      />
       )}
       {/* 2026-10-26 operator request: Sonarr/Radarr-style log download --
           deliberately a one-shot file, not a live browsable/searchable
@@ -684,18 +718,14 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
       </div>
       {/* S9g1/K7a: TV show status (Sonarr) — recent-days window + optional per-status collections */}
       {visible('status_overlay.recent_days') && (
-      <div className="field-row">
-        <label className="field-label">
-          status_overlay.recent_days <HelpIcon help={helpFor('status_overlay.recent_days')} />
-          {rRecentDays && <ResetButton onClick={rRecentDays} />}
-        </label>
-        <input
-          className="login-input config-input"
-          type="number" min={0} max={90}
-          value={configParsed?.status_overlay?.recent_days ?? 14}
-          onChange={(e) => void saveConfigPatch(['status_overlay', 'recent_days'], Math.max(0, Number(e.target.value) || 0)).catch(() => {})}
-        />
-      </div>
+      <ConfigField
+        label="status_overlay.recent_days"
+        help={helpFor('status_overlay.recent_days')}
+        type="number" min={0} max={90}
+        value={configParsed?.status_overlay?.recent_days ?? 14}
+        onChange={(v) => void saveConfigPatch(['status_overlay', 'recent_days'], Math.max(0, Number(v) || 0)).catch(() => {})}
+        onReset={rRecentDays}
+      />
       )}
       {/* 2026-10-26 operator request: pick between the relative wording
           (TODAY/TOMORROW/weekday) and the plain DD.MM date it replaced. */}
@@ -783,7 +813,7 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
         </label>
         <table className="mapping-table">
           <thead>
-            <tr><th>Jellyfin path</th><th>Local path</th><th /></tr>
+            <tr><th>{server} path</th><th>Local path</th><th /></tr>
           </thead>
           <tbody>
             {mappings.map((m, idx) => (
@@ -806,7 +836,7 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
             className="login-input config-input"
             type="text"
             value={newJellyfin}
-            placeholder="/media (Jellyfin)"
+            placeholder={`/media (${server})`}
             onChange={(e) => setNewJellyfin(e.target.value)}
           />
           <input
@@ -821,7 +851,7 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
       </div>
       {jellyfinKey?.locked && (
         <div className="muted field-hint">
-          Jellyfin API key: set by environment variable <code>{jellyfinKey.env_var}</code>
+          {server} API key: set by environment variable <code>{jellyfinKey.env_var}</code>
         </div>
       )}
       {err && <div className="field-msg err">{err}</div>}
@@ -859,6 +889,9 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
 
   const [providers, setProviders] = useState<Provider[]>([]);
   const [configParsed, setConfigParsed] = useState<any>(null);
+  // What the configured media server can do (GET /api/config); null = not known yet, show all.
+  const [serverCaps, setServerCaps] = useState<string[] | null>(null);
+  const [siloPending, setSiloPending] = useState(false);
   const [ratingSources, setRatingSources] = useState<RatingSourcesResp | null>(null);
 
   // SPEC_S13.md S13b item 2: "on, but its prerequisite is missing" warnings,
@@ -871,7 +904,10 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
   const load = useCallback(() => {
     getSecrets().then(setSecrets).catch(() => {});
     getHelp().then(setHelp).catch(() => {});
-    getConfig().then((d) => { setConfigYaml(d.yaml); setConfigParsed(d.parsed); setWarnings(d.warnings ?? []); }).catch(() => {});
+    getConfig().then((d) => {
+      setConfigYaml(d.yaml); setConfigParsed(d.parsed); setWarnings(d.warnings ?? []);
+      setServerCaps(d.server_capabilities ?? null);
+    }).catch(() => {});
     getProviders().then((d) => setProviders(d.providers)).catch(() => {});
     getRatingSources().then(setRatingSources).catch(() => {});
   }, []);
@@ -950,7 +986,11 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
     }
   };
 
-  const secret = (name: string): SecretView | null => secrets?.secrets[name] ?? null;
+  const srvName = siloPending ? 'Silo' : serverName(configParsed);
+  const secret = (name: string): SecretView | null => {
+    const sec = secrets?.secrets[name];
+    return sec ? serverSecret(sec, srvName) : null;
+  };
   const helpFor = (key: string): string | undefined =>
     help?.help[key]?.long;
 
@@ -1107,7 +1147,7 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
             {providers.filter((p) => p.kind === 'local').map((p) => (
               <div key={p.name} className="service-card">
                 <div className="service-head">
-                  <strong>{p.label}</strong> <HelpIcon help={p.long} />
+                  <strong>{p.name === 'jellyfin' ? 'Media server' : p.label}</strong> <HelpIcon help={p.long} />
                   <TestButton service={p.name} />
                 </div>
                 {p.requires_key && p.secret && secret(p.secret) && (
@@ -1135,19 +1175,54 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
                 {/* Jellyfin connection fields (S9b3 step 1) */}
                 {p.name === 'jellyfin' && configParsed && (
                   <>
+                    <div className="field-row">
+                      <label className="field-label">
+                        Server type <HelpIcon help={helpFor('server.type')} />
+                      </label>
+                      <select
+                        className="login-input config-input"
+                        value={siloPending ? 'silo' : (configParsed.server?.type ?? 'jellyfin')}
+                        onChange={(e) => {
+                          const t = e.target.value;
+                          // Silo is refused without its web URL: ask for it first, save both together.
+                          if (t === 'silo' && !configParsed.server?.silo_api_url) { setSiloPending(true); return; }
+                          setSiloPending(false);
+                          void saveConfigPatch(['server','type'], t).then(() => { load(); void refreshServerInfo(); }).catch(() => {});
+                        }}
+                      >
+                        <option value="jellyfin">Jellyfin</option>
+                        <option value="emby">Emby</option>
+                        <option value="silo">Silo</option>
+                      </select>
+                    </div>
                     <ConfigField
-                      label="URL"
+                      label={srvName === 'Silo' ? 'Jellyfin-compatible URL' : 'URL'}
                       help={helpFor('server.url')}
                       value={configParsed.server?.url ?? ''}
+                      placeholder={srvName === 'Silo' ? "http://silo-host:8096 (Silo's Jellyfin port)"
+                        : srvName === 'Emby' ? 'http://emby-host:8096' : 'http://jellyfin-host:8096'}
                       onChange={(v) => void saveConfigPatch(['server','url'], v).catch(() => {})}
                       onReset={resetHandler(['server','url'], 'server.url')}
                     />
+                    {(siloPending || configParsed.server?.type === 'silo') && (
+                    <ConfigField
+                      label="Silo web URL"
+                      help={helpFor('server.silo_api_url')}
+                      value={configParsed.server?.silo_api_url ?? ''}
+                      placeholder="http://silo-host:8080 (Silo's web port, needed for Silo)"
+                      onChange={(v) => {
+                        if (!siloPending) { void saveConfigPatch(['server','silo_api_url'], v).catch(() => {}); return; }
+                        void saveConfigPatch(['server'], { ...configParsed.server, type: 'silo', silo_api_url: v })
+                          .then(() => { setSiloPending(false); load(); void refreshServerInfo(); }).catch(() => {});
+                      }}
+                    />
+                    )}
                     {visible('server.base_path') && (
                     <ConfigField
                       label="Base path"
                       help={helpFor('server.base_path')}
                       value={configParsed.server?.base_path ?? ''}
-                      placeholder="/jellyfin (optional)"
+                      placeholder={`/${srvName.toLowerCase()} (optional)`}
                       onChange={(v) => void saveConfigPatch(['server','base_path'], v || null).catch(() => {})}
                       onReset={resetHandler(['server','base_path'], 'server.base_path')}
                     />
@@ -1172,7 +1247,7 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
                       onReset={resetHandler(['server','timeout'], 'server.timeout')}
                     />
                     )}
-                    <WebhookSection />
+                    <WebhookSection server={srvName} />
                   </>
                 )}
                 {p.rate_limit && (
@@ -1278,7 +1353,7 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
             </div>
             {secretErr && <div className="field-msg err" style={{ marginBottom: 12 }}>{secretErr}</div>}
             {!secrets && <div className="field-hint muted">Loading…</div>}
-            {secrets && Object.values(secrets.secrets).map((sec) => (
+            {secrets && Object.values(secrets.secrets).map((s) => serverSecret(s, srvName)).map((sec) => (
               <div key={sec.name} className="service-card secret-row-card">
                 <div className="service-head">
                   <strong>{sec.short}</strong> <HelpIcon help={sec.help} />
@@ -1367,7 +1442,9 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
         {tab === 'schedules' && <SchedulesPanel />}
 
         {tab === 'trending' && <TrendingPanel />}
-        {tab === 'collections' && <CollectionsPanel />}
+        {tab === 'collections' && (serverCaps && !serverCaps.includes('collections')
+          ? <div className="settings-section muted">Your media server does not support collections (yet).</div>
+          : <CollectionsPanel />)}
 
         {tab === 'advanced' && (
           <div className="settings-section">

@@ -74,3 +74,10 @@ def test_no_secret_value_in_output(store):
     store.set("omdb_key", "SUPERSECRETVALUE123")
     cfg = _cfg(sources={"omdb": {"enabled": True}})
     assert "SUPERSECRETVALUE123" not in repr(config_warnings(cfg, store))
+
+
+def test_path_mapping_to_a_missing_local_dir_warns(store, tmp_path):
+    cfg = _cfg(path_mappings=[{"jellyfin": "/media", "local": str(tmp_path / "nope")}])
+    assert "path_mappings" in _paths(cfg, store)
+    (tmp_path / "nope").mkdir()
+    assert "path_mappings" not in _paths(cfg, store)

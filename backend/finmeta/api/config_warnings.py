@@ -5,6 +5,7 @@ secret value into the result.
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Dict, List
 
 from finmeta.api.secrets import secret_specs, secret_status
@@ -54,6 +55,12 @@ def config_warnings(cfg: Any, secrets: Any) -> List[Dict[str, str]]:
     if uses_status and not sonarr_ok:
         warn("status_overlay", "TV status badges/collections come from Sonarr, but no enabled "
                                "Sonarr instance has a key -- they produce nothing.")
+
+    for m in cfg.path_mappings:
+        if not Path(m.local).is_dir():
+            warn("path_mappings", f"Local path \"{m.local}\" does not exist where Finmeta runs, so "
+                                  "nothing under it can be written. In Docker it is the path as "
+                                  "mounted into Finmeta's container, not the host's path.")
 
     for c in cfg.collections:
         lib = cfg.libraries.get(c.library)

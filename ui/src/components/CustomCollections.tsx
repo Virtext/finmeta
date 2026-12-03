@@ -4,6 +4,7 @@
 import { useEffect, useState } from 'react';
 import { getConfig, putConfig } from '../api';
 import * as YAML from 'js-yaml';
+import { useServerInfo } from '../serverCaps';
 
 type Row = {
   type: string; name: string; library: string;
@@ -42,6 +43,7 @@ function toDoc(r: Row): any {
 }
 
 export default function CustomCollections() {
+  const server = useServerInfo().name;
   const [rows, setRows] = useState<Row[]>([]);
   const [libs, setLibs] = useState<string[]>([]);
   const [dirty, setDirty] = useState(false);
@@ -98,7 +100,7 @@ export default function CustomCollections() {
         Build your own collections from one library — either by rules (year range, minimum TMDb
         rating, genres; all set rules must match) or from a hand-picked list of TMDb ids. On a
         full plan/apply they are kept exactly in sync: items that stop matching are removed, and
-        a collection with no matches is deleted. A Jellyfin collection with the same name is taken
+        a collection with no matches is deleted. A {server} collection with the same name is taken
         over, so pick a name you don't already use. Genre names follow the configured metadata
         language (e.g. "Horror" for en-US).
       </p>

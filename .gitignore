@@ -2,6 +2,9 @@
 .node
 .logs
 .jf-test
+.emby-test
+.silo-test
+.probe
 node_modules
 fixture/library
 config/cache.db

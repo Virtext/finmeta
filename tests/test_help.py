@@ -138,3 +138,12 @@ def test_every_scan_check_group_has_feature_help():
     expected.append("feature.page.health")
     missing = [k for k in expected if not (help_map.get(k, {}).get("long") or "").strip()]
     assert missing == [], f"scanner help missing: {missing}"
+
+
+def test_help_names_the_chosen_server_but_keeps_jellyfin_only_facts():
+    cfg = Config(server={"url": "http://x", "type": "emby"})
+    h = build_help(cfg)
+    assert "Emby" in h["server.url"]["long"] and "Jellyfin" not in h["server.url"]["long"]
+    assert "Emby" in h["path_mappings.jellyfin"]["short"]
+    assert "Jellyfin" in h["feature.page.activity"]["long"]  # the webhook is Jellyfin's only
+    assert "Jellyfin" in build_help(Config(server={"url": "http://x"}))["server.url"]["long"]

@@ -265,3 +265,16 @@ def test_one_failing_series_does_not_stop_the_rest(tmp_path):
     stats, _ = _run(jf, ["bad", "s1"], cfg, mapper, cfg_dir, sleeps)
     assert stats["errors"] == 1 and stats["series"] == 1
     assert 2.0 in sleeps                             # paced between series
+
+
+@respx.mock
+def test_unlock_does_not_echo_trickplay():
+    # newer Jellyfin answers 500 when the read-only Trickplay map comes back
+    client = JellyfinClient(BASE, token="t", user_id="u1")
+    dto = {"Id": "e3", "Name": "Example", "LockData": True,
+           "Trickplay": {"abc": {"320": {"Width": 320}}}}
+    respx.get(f"{BASE}/Items/e3").mock(return_value=httpx.Response(200, json=dto))
+    post = respx.post(f"{BASE}/Items/e3").mock(return_value=httpx.Response(204))
+    client.unlock_item("e3")
+    assert json.loads(post.calls.last.request.content) == {
+        "Id": "e3", "Name": "Example", "LockData": False}

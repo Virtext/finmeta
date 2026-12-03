@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getConfig, putConfig } from '../api';
 import * as YAML from 'js-yaml';
+import { useServerInfo } from '../serverCaps';
 
 interface TrendingListRow {
   url: string; collection_name: string; limit: number; rank_overlay: boolean;
@@ -13,6 +14,7 @@ interface TrendingListRow {
 const EMPTY_ROW: TrendingListRow = { url: '', collection_name: '', limit: 0, rank_overlay: false };
 
 export default function TrendingPanel() {
+  const server = useServerInfo().name;
   const [lists, setLists] = useState<TrendingListRow[]>([]);
   const [mdblistReady, setMdblistReady] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -86,7 +88,7 @@ export default function TrendingPanel() {
     <div className="trending-panel">
       <h3>Trending (MDBList)</h3>
       <p className="field-hint muted" style={{ marginTop: 0 }}>
-        Mirrors MDBList lists (e.g. Trakt Trending Movies/TV Shows) into Jellyfin collections.
+        Mirrors MDBList lists (e.g. Trakt Trending Movies/TV Shows) into {server} collections.
         Only items already in a managed library are added — nothing is downloaded. Optionally tags
         the top 10 with a rank for the <code>trending_rank</code> overlay element (Overlays tab).
       </p>

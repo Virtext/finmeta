@@ -11,6 +11,7 @@ import {
 import type { ServiceStatusEntry } from '../api';
 import type { ActivityResp, ActivityRun, LatestScanResp, LibraryView, ScanFinding } from '../types';
 import { navigate } from './router';
+import { useServerInfo } from '../serverCaps';
 
 // Real data only (no invented numbers, unlike the design mockup): this is
 // the SPEC_S14_UI.md §5 claim that S13a "is" the Overview page, made true.
@@ -72,6 +73,7 @@ const GROUP_LABELS: Record<string, string> = {
 const ARTWORK_GROUPS = ['artwork', 'artwork_quality'];
 
 export function OverviewPage(): React.ReactElement {
+  const server = useServerInfo().name;
   const { push } = useToast();
   const [libs, setLibs] = useState<LibraryView[] | null>(null);
   const [scan, setScan] = useState<LatestScanResp | null>(null);
@@ -212,13 +214,13 @@ export function OverviewPage(): React.ReactElement {
           <CardBody>
             <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start', flexWrap: 'wrap' }}>
               <div style={{ flex: '1 1 320px', minWidth: 0 }}>
-                <strong>{lockedCount} series locked in Jellyfin by an older Finmeta version</strong>
+                <strong>{lockedCount} series locked in {server} by an older Finmeta version</strong>
                 <p style={{ margin: '4px 0 0', fontSize: 'var(--text-sm)', color: 'var(--text-muted)' }}>
                   Finmeta versions before 21 Nov 2026 locked every series they wrote a tvshow.nfo for.
                   Episodes added since then may show only the series name and a date instead of
                   their title. The repair removes that lock from Finmeta's own tvshow.nfo, unlocks
-                  the series and its episodes in Jellyfin, and re-reads only the affected episodes —
-                  slowly, so Jellyfin and AniDB are not flooded. It can take a while; progress is in
+                  the series and its episodes in {server}, and re-reads only the affected episodes —
+                  slowly, so {server} and AniDB are not flooded. It can take a while; progress is in
                   Activity.
                 </p>
               </div>

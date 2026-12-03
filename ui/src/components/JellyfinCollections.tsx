@@ -8,10 +8,12 @@ import {
   type JfCollection, type JfCollectionItem,
 } from '../api';
 import { Badge, Button, Dialog, EmptyState, ErrorState, Input, Skeleton } from '../ui';
+import { useServerInfo } from '../serverCaps';
 
 interface Hit { id: string; name: string; lib: string; }
 
 export default function JellyfinCollections() {
+  const server = useServerInfo().name;
   const [list, setList] = useState<JfCollection[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
@@ -89,7 +91,7 @@ export default function JellyfinCollections() {
           </Button>
         </div>
       )}
-      {list && list.length === 0 && <EmptyState title="No collections in Jellyfin yet" />}
+      {list && list.length === 0 && <EmptyState title={`No collections in ${server} yet`} />}
       {list?.map((c) => (
         <div key={c.id} className="fm-card" style={{ marginBottom: 8, padding: 10 }}>
           <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
@@ -133,7 +135,7 @@ export default function JellyfinCollections() {
           </Button>
         </>}
       >
-        Removes only the collection{toDelete.length === 1 ? '' : 's'} from Jellyfin. The movies and shows
+        Removes only the collection{toDelete.length === 1 ? '' : 's'} from {server}. The movies and shows
         in {toDelete.length === 1 ? 'it' : 'them'} and their files are not touched.
         {toDelete.length > 1 && (
           <ul style={{ maxHeight: 160, overflow: 'auto' }}>{toDelete.map((c) => <li key={c.id}>{c.name}</li>)}</ul>

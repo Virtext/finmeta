@@ -148,7 +148,8 @@ def jellyfin_libraries(ctx: AppContext = Depends(get_ctx)) -> dict:
                 "overlay_profile": getattr(lc, "overlay_profile", None) if lc else None,
             })
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Jellyfin library list failed: {exc}") from exc
+        raise HTTPException(status_code=502, detail=f"{ctx.config.server.type.capitalize()} "
+                                                    f"library list failed: {exc}") from exc
     finally:
         jf.close()
     return {"libraries": libs}
@@ -394,8 +395,10 @@ def item_image(item_id: str, kind: str = Query(default="poster"),
     try:
         result = jf.get_image_bytes(item_id, image_type, max_width=max_width)
     except JellyfinError as exc:
-        raise HTTPException(status_code=502, detail=f"jellyfin error: {exc}") from exc
-    if result is None:
+        raise HTTPException(status_code=502,
+                            detail=f"{ctx.config.server.type} error: {exc}") from exc
+    # An empty body is no image either; served as 200 the browser cached it for an hour.
+    if result is None or not result[0]:
         raise HTTPException(status_code=404, detail=f"no {kind} image for {item_id}")
     data, content_type = result
     # Jellyfin's own image bytes for a given item+kind don't change without

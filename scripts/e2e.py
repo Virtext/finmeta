@@ -24,8 +24,16 @@ if str(BACKEND) not in sys.path:
 PYTHON = "/work/.venv/bin/python"
 LIB = ROOT / "fixture" / "library"
 ASSETS = ROOT / "fixture" / "assets"
-CREDS = ROOT / ".jf-test" / "creds.json"
-CFG_PATH = ROOT / ".jf-test" / "config.yml"
+# E2E_SERVER=emby runs the same pipeline against finmeta-emby (multi-server Phase 2).
+SERVER = os.environ.get("E2E_SERVER", "jellyfin")
+_DIR = {"emby": ".emby-test", "silo": ".silo-test"}.get(SERVER, ".jf-test")
+# Silo: Jellyfin-compat port 8100 for reads, web port 8099 for /api/v2; it sees the fixture at /mnt/media.
+# Test servers run on one LAN host; set E2E_HOST to it (the default is a placeholder).
+HOST = os.environ.get("E2E_HOST", "192.168.1.10")
+SILO_API = os.environ.get("SILO_API_URL", f"http://{HOST}:8099")
+MEDIA_ROOT = "/mnt/media" if SERVER == "silo" else "/media"
+CREDS = ROOT / _DIR / "creds.json"
+CFG_PATH = ROOT / _DIR / "config.yml"
 
 # Theme-song asset IDs (3 movies + 1 show) and poster asset IDs (1 movie).
 THEME_IDS = (603, 27205, 238, 1396)
@@ -67,14 +75,18 @@ def _tree_hash(root: Path) -> str:
 def _write_config() -> None:
     """Write the e2e test config (dry_run: false, test server, fixture paths)."""
     CFG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    test_url = os.environ.get("JF_TEST_URL", "http://192.168.1.10:8097")
+    default_url = {"emby": f"http://{HOST}:8098", "silo": f"http://{HOST}:8100"}.get(
+        SERVER, f"http://{HOST}:8097")
+    test_url = os.environ.get("JF_TEST_URL", default_url)
     cfg = f"""\
 dry_run: false
 server:
+  type: {SERVER}
   url: {test_url}
-  api_key_env: JELLYFIN_API_KEY
+{"  silo_api_url: " + SILO_API if SERVER == "silo" else ""}
+  api_key_env: {SERVER.upper()}_API_KEY
 path_mappings:
-  - jellyfin: /media
+  - jellyfin: {MEDIA_ROOT}
     local: /work/fixture/library
 language: en-US
 artwork_language_fallback: [en, null]
@@ -86,12 +98,14 @@ sources:
 libraries:
   Movies:
     type: movies
+    enabled: true
     metadata:   {{ enabled: true }}
     artwork:    {{ poster: true, backdrop: true, logo: false, landscape: false }}
     theme_song: true
     overlays:   []
   Shows:
     type: tvshows
+    enabled: true
     metadata:   {{ enabled: true }}
     artwork:    {{ poster: true, backdrop: true, logo: false, season_posters: false, episode_thumbs: false }}
     theme_song: true
@@ -113,12 +127,26 @@ playlists:
 
 
 def _creds() -> dict:
-    return json.loads(CREDS.read_text())
+    c = json.loads(CREDS.read_text())
+    if SERVER == "emby":  # .emby-test holds a user/password; log in for a token
+        import httpx
+        c["url"] = os.environ.get("JF_TEST_URL", f"http://{HOST}:8098")
+        r = httpx.post(c["url"] + "/emby/Users/AuthenticateByName", json={
+            "Username": c["user"], "Pw": c["password"]}, headers={"Authorization":
+            'MediaBrowser Client="finmeta-e2e", Device="e2e", DeviceId="finmeta-e2e", Version="0"'})
+        r.raise_for_status()
+        c.update(api_key=r.json()["AccessToken"], username=c["user"])
+    if SERVER == "silo":  # .silo-test holds an sa_ key that works on both Silo ports
+        c.update(url=os.environ.get("JF_TEST_URL", f"http://{HOST}:8100"), username=c["user"])
+    return c
 
 
 def _make_jf(creds: dict):
-    from finmeta.jellyfin_client import JellyfinClient
-    jf = JellyfinClient(creds["url"], token=creds["api_key"])
+    from types import SimpleNamespace
+    from finmeta.media_server import make_media_server
+    jf = make_media_server(SimpleNamespace(type=SERVER, url=creds["url"], timeout=30.0,
+                                           base_path=None, verify_ssl=True, silo_api_url=SILO_API),
+                           creds["api_key"])
     users = jf._request("GET", "/Users") or []
     uid = None
     for u in users:
@@ -130,10 +158,46 @@ def _make_jf(creds: dict):
     return jf
 
 
+def _silo_scan(jf, timeout: float = 300) -> None:
+    """Silo: scan each library through /api/v2 and wait for the jobs."""
+    import time
+    try:
+        libs = jf._v2_request("GET", "/libraries").get("items", [])
+        jobs = [jf._v2_request("POST", "/scan", json={"library_id": str(lib["id"])}) or {} for lib in libs]
+        deadline = time.time() + timeout
+        for job in jobs:
+            jid = job.get("job_id") or job.get("id")
+            while jid and time.time() < deadline:
+                state = (jf._v2_request("GET", f"/library-jobs/{jid}") or {}).get("status", "")
+                if state in ("completed", "succeeded", "failed", "cancelled", "done"):
+                    break
+                time.sleep(2)
+    finally:
+        jf.close()
+
+
+def _rescan(jf, timeout: float = 300) -> None:
+    """Refresh the libraries and wait for the scan (Emby has no bootstrap reset)."""
+    import time
+    jf._request("POST", "/Library/Refresh")
+    deadline = time.time() + timeout
+    time.sleep(3)
+    try:
+        while time.time() < deadline:
+            busy = [t for t in jf._request("GET", "/ScheduledTasks") or []
+                    if t.get("Key") == "RefreshLibrary" and t.get("State") != "Idle"]
+            if not busy:
+                return
+            time.sleep(2)
+    finally:
+        jf.close()
+    raise SystemExit("emby library scan did not finish")
+
+
 def main() -> int:
     creds = _creds()
     env = {
-        "JELLYFIN_API_KEY": creds["api_key"],
+        f"{SERVER.upper()}_API_KEY": creds["api_key"],
         "TMDB_KEY": os.environ.get("TMDB_KEY", ""),
     }
     if not env["TMDB_KEY"]:
@@ -146,20 +210,32 @@ def main() -> int:
 
     # -- Step 1: generate --clean ------------------------------------------
     print("Step 1: generate --clean")
-    r = _run([PYTHON, "fixture/generate.py", "--clean"], env=env, label="generate")
-    # Extract tree_hash from output (last line: "library: ... hash=...")
-    lib_hash = ""
-    for line in r.stdout.strip().split("\n"):
-        if line.startswith("library:"):
-            lib_hash = line.split("hash=")[1].strip()
-    snapshot_hash = lib_hash
-    steps.append(f"1. generate --clean  OK  tree_hash={snapshot_hash[:16]}…")
+    _run([PYTHON, "fixture/generate.py", "--clean"], env=env, label="generate")
+    # A stale NFO of Finmeta's own (an NFO of another tool is never touched) the apply must
+    # overwrite with a backup and undo must restore byte for byte -- otherwise only the
+    # create/delete path is exercised.
+    from finmeta.engine.nfo import _OWN_PREFIXES
+    original_nfo = next((LIB / "Movies").glob("*[[]tmdbid-603[]]")) / "movie.nfo"
+    original_bytes = _OWN_PREFIXES[0] + b"603</uniqueid>\n  <title>Stale</title>\n</movie>\n"
+    original_nfo.write_bytes(original_bytes)
+    snapshot_hash = _tree_hash(LIB)
+    steps.append(f"1. generate --clean + original movie.nfo  OK  tree_hash={snapshot_hash[:16]}…")
     print(f"  tree_hash={snapshot_hash[:16]}…")
 
-    # -- Step 2: jf_bootstrap --reset --------------------------------------
-    print("Step 2: jf_bootstrap --reset")
-    _run([PYTHON, "scripts/jf_bootstrap.py", "--reset"], env=env, label="bootstrap")
-    steps.append("2. jf_bootstrap --reset  OK")
+    # -- Step 2: rescan the existing libraries (Jellyfin: --reset with E2E_RESET=1) --
+    if SERVER == "silo":
+        print("Step 2: silo library scan")
+        _silo_scan(_make_jf(creds))
+        steps.append("2. silo scan  OK")
+    elif SERVER == "emby" or os.environ.get("E2E_RESET") != "1":
+        # Jellyfin too unless E2E_RESET=1: resetting the test server needs the operator's yes.
+        print(f"Step 2: {SERVER} library rescan")
+        _rescan(_make_jf(creds))
+        steps.append(f"2. {SERVER} rescan  OK")
+    else:
+        print("Step 2: jf_bootstrap --reset")
+        _run([PYTHON, "scripts/jf_bootstrap.py", "--reset"], env=env, label="bootstrap")
+        steps.append("2. jf_bootstrap --reset  OK")
     print("  OK")
 
     # -- Step 3: plan -------------------------------------------------------
@@ -206,22 +282,24 @@ def main() -> int:
             errors.append(f"missing tvshow.nfo in {folder.name}")
     # Theme songs for asset items
     for tmdb_id in (603, 27205, 238):  # movies
-        matches = list((LIB / "Movies").glob(f"*[tmdbid-{tmdb_id}]"))
+        matches = list((LIB / "Movies").glob(f"*[[]tmdbid-{tmdb_id}[]]"))
         if matches:
             if not (matches[0] / "theme.mp3").exists():
                 errors.append(f"missing theme.mp3 for movie tmdb-{tmdb_id}")
     for tmdb_id in (1396,):  # shows
-        matches = list((LIB / "Shows").glob(f"*[tmdbid-{tmdb_id}]"))
+        matches = list((LIB / "Shows").glob(f"*[[]tmdbid-{tmdb_id}[]]"))
         if matches:
             if not (matches[0] / "theme.mp3").exists():
                 errors.append(f"missing theme.mp3 for show tmdb-{tmdb_id}")
     # Poster for asset item
     for tmdb_id in (155,):
-        matches = list((LIB / "Movies").glob(f"*[tmdbid-{tmdb_id}]"))
+        matches = list((LIB / "Movies").glob(f"*[[]tmdbid-{tmdb_id}[]]"))
         if matches:
             if not (matches[0] / "poster.jpg").exists():
                 errors.append(f"missing poster.jpg for movie tmdb-{tmdb_id}")
 
+    if original_nfo.read_bytes() == original_bytes:
+        errors.append("apply left the original movie.nfo of tmdb-603 untouched")
     if errors:
         for e in errors:
             print(f"  FAIL: {e}")
@@ -257,9 +335,13 @@ def main() -> int:
                 else:
                     print(f"  ThemeSongs: tmdb-{tmdb_id} → {len(songs)} song(s)")
 
-        # Collection: "Christopher Nolan" with 3 members
-        coll = jf.get_collection_by_name("Christopher Nolan")
-        if coll is None:
+        # Collection/playlist only where the server has them (the plan drops them on Silo).
+        from finmeta.engine.plan_builder import _ACTION_CAPABILITY
+        has = {k: c in jf.capabilities for k, c in _ACTION_CAPABILITY.items()}
+        coll = jf.get_collection_by_name("Christopher Nolan") if has["collection"] else False
+        if coll is False:
+            print("  Collection: not supported by this server, skipped")
+        elif coll is None:
             jf_errors.append("collection 'Christopher Nolan' not found")
         else:
             members = jf.get_items(parent_id=coll.id)
@@ -269,8 +351,10 @@ def main() -> int:
                 print(f"  Collection 'Christopher Nolan': {len(members)} member(s)")
 
         # Playlist: "Movie Night" exists
-        pl = jf.get_playlist_by_name("Movie Night")
-        if pl is None:
+        pl = jf.get_playlist_by_name("Movie Night") if has["playlist"] else False
+        if pl is False:
+            print("  Playlist: not supported by this server, skipped")
+        elif pl is None:
             jf_errors.append("playlist 'Movie Night' not found")
         else:
             print(f"  Playlist 'Movie Night': present")
@@ -278,8 +362,7 @@ def main() -> int:
         # NFO title/overview: check a movie's Overview is non-empty
         m_matrix = movies_by_tmdb.get("603")
         if m_matrix:
-            raw = jf._request("GET", f"/Items/{m_matrix.id}",
-                              params={"userId": jf.user_id}) or {}
+            raw = jf._get_item_dto(m_matrix.id)
             overview = raw.get("Overview", "")
             if not overview:
                 jf_errors.append("The Matrix Overview is empty (NFO not picked up)")
@@ -293,7 +376,7 @@ def main() -> int:
             print(f"  FAIL: {e}")
         steps.append(f"6. assert Jellyfin  FAIL ({len(jf_errors)} errors)")
         return 1
-    steps.append("6. assert Jellyfin  OK  (tags, songs, collection, playlist, NFO)")
+    steps.append(f"6. assert {SERVER}  OK  (tags, songs, collection, playlist, NFO)")
     print("  OK")
 
     # -- Step 7: plan + apply again → zero changes -------------------------
@@ -328,6 +411,9 @@ def main() -> int:
         [PYTHON, "-m", "finmeta.cli.main", "undo", run_id, "--config", cfg],
         env=env, label="undo",
     )
+    # Undo deleted the files the server had already picked up: rescan, or it keeps serving
+    # image records that point at missing files (404 posters in the UI).
+    (_silo_scan if SERVER == "silo" else _rescan)(_make_jf(creds))
     restored = deleted = 0
     for line in r.stdout.strip().split("\n"):
         if line.startswith("restored:"):
@@ -335,6 +421,10 @@ def main() -> int:
         if line.startswith("deleted:"):
             deleted = int(line.split(":")[1].strip())
     after_hash = _tree_hash(LIB)
+    if original_nfo.read_bytes() != original_bytes or str(original_nfo) not in r.stdout:
+        steps.append("8. undo  FAIL  the original movie.nfo of tmdb-603 was not restored")
+        print("  FAIL: original movie.nfo not restored")
+        return 1
     if after_hash != snapshot_hash:
         steps.append(
             f"8. undo  FAIL  tree_hash={after_hash[:16]}… != snapshot={snapshot_hash[:16]}…"

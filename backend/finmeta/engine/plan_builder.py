@@ -1084,7 +1084,7 @@ def fetch_seasonal_mdblist_items(cfg: Config, secrets) -> List[Any]:
         return []
     from finmeta.sources.mdblist_lists import fetch_list_items
     try:
-        return fetch_list_items(christmas.mdblist_url, api_key, limit=500)
+        return fetch_list_items(christmas.mdblist_url, api_key)  # all rows: 641 on 2026-12-03
     except Exception as exc:
         logger.warning("seasonal mdblist fetch failed (%r): %s", christmas.mdblist_url, exc)
         return []
@@ -1874,6 +1874,23 @@ def _managed_collection_names(jf: JellyfinClient, config_dir: Optional[Path]) ->
         return set()
 
 
+_ACTION_CAPABILITY = {"collection": "collections", "playlist": "playlists"}
+
+
+def _server_supported(jf: Any, actions: List[ApiAction]) -> Tuple[List[ApiAction], list]:
+    """Drop collection/playlist actions the media server cannot do (Silo), visibly."""
+    from finmeta.engine.plan import ProviderWarning
+    caps = getattr(jf, "capabilities", None)
+    if not isinstance(caps, (set, frozenset)):  # test doubles/mocks: full support
+        return actions, []
+    kept = [a for a in actions if _ACTION_CAPABILITY[a.kind] in caps]
+    if len(kept) == len(actions):
+        return actions, []
+    return kept, [ProviderWarning(
+        provider="server", count=len(actions) - len(kept),
+        error="this media server does not support collections/playlists; skipped")]
+
+
 def _needs_tv_status(cfg: Config) -> bool:
     return cfg.status_overlay.create_collections or any(
         getattr(KNOWN_PRESETS.get(p), "kind", None) == "tv_status" for p in cfg.collection_presets)
@@ -1933,14 +1950,13 @@ def build_collections_plan(
     finally:
         _close_sonarr_clients(sonarr_index)
 
-    return WritePlan(
-        items=[], unmatched=unmatched,
-        api_actions=_build_api_actions(
-            cfg, plan_items, tmdb, language, library_name=None,
-            trending_fetched=trending_fetched,
-            seasonal_mdblist_fetched=seasonal_mdblist_fetched,
-            managed_names=_managed_collection_names(jf, config_dir)),
-    )
+    api_actions, server_warnings = _server_supported(jf, _build_api_actions(
+        cfg, plan_items, tmdb, language, library_name=None,
+        trending_fetched=trending_fetched,
+        seasonal_mdblist_fetched=seasonal_mdblist_fetched,
+        managed_names=_managed_collection_names(jf, config_dir)))
+    return WritePlan(items=[], unmatched=unmatched, api_actions=api_actions,
+                     provider_warnings=server_warnings)
 
 
 def build_plan(
@@ -2032,7 +2048,7 @@ def build_plan(
         lib_cfg = cfg.libraries[library]
         jf_lib = jf.get_library(library)
         if jf_lib is None:
-            raise ValueError(f"Jellyfin library {library!r} not found")
+            raise ValueError(f"{cfg.server.type.capitalize()} library {library!r} not found")
         if limit is not None:
             page = jf.get_items_page(
                 parent_id=jf_lib.item_id, recursive=True,
@@ -2235,20 +2251,20 @@ def build_plan(
     # client instance is shared across every tvdbId from the same server).
     _close_sonarr_clients(sonarr_index)
 
-    api_actions = _build_api_actions(
+    api_actions, server_warnings = _server_supported(jf, _build_api_actions(
         cfg, plan_items, tmdb, language,
         library_name=lib_name,
         trending_fetched=trending_fetched,
         seasonal_mdblist_fetched=seasonal_mdblist_fetched,
         managed_names=_managed_collection_names(jf, config_dir) if lib_name is None else None,
-    )
+    ))
 
     # S9d2-fix2 step 6b: surface provider errors (e.g. TMDb 401) that degraded
     # to "no candidates" — never silent.
     from finmeta.engine.plan import ProviderWarning
     plan = WritePlan(
         items=plan_items, api_actions=api_actions, unmatched=unmatched,
-        provider_warnings=[ProviderWarning(**w) for w in provider_warnings_raw],
+        provider_warnings=[ProviderWarning(**w) for w in provider_warnings_raw] + server_warnings,
         total_items=total_items,
     )
     # Stamp each FileWrite.status against the files already on disk (SPEC §10)

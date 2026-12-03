@@ -74,6 +74,8 @@ def media(tmp_path) -> Path:
 def ctx_factory(tmp_path, media, monkeypatch):
     monkeypatch.setenv("JELLYFIN_API_KEY", "fake-key")
     monkeypatch.setenv("FINMETA_AUTH", "off")
+    # A real key lets the queued apply finish and reset reshuffle counts mid-test.
+    monkeypatch.delenv("TMDB_KEY", raising=False)
 
     def _make(*, dry_run: bool = True, items=None, exists: bool = True,
               extra_yaml: str = ""):

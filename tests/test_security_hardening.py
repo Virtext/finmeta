@@ -365,6 +365,17 @@ class TestSecurityHeaders:
             assert "script-src 'self'" in csp
             assert "unsafe-eval" not in csp
 
+    def test_ui_page_is_revalidated_but_bundles_stay_cacheable(self, cfg_dir, monkeypatch, tmp_path):
+        import finmeta.api.app as app_mod
+        web = tmp_path / "web"
+        (web / "assets").mkdir(parents=True)
+        (web / "index.html").write_text("<html></html>")
+        (web / "assets" / "index-abc.js").write_text("1")
+        monkeypatch.setattr(app_mod, "_WEB_DIR_CANDIDATES", [web])
+        with _client(cfg_dir, monkeypatch) as c:
+            assert c.get("/").headers["cache-control"] == "no-cache"
+            assert "cache-control" not in c.get("/assets/index-abc.js").headers
+
     def test_session_cookie_flags(self, cfg_dir, monkeypatch):
         with _client(cfg_dir, monkeypatch) as c:
             c.post("/api/auth/setup", json={"password": "a-good-password"})

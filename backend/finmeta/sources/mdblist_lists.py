@@ -3,21 +3,18 @@
 Fetches the items of a public MDBList list (e.g. a Trakt-trending mirror)
 by its web URL, for the trending-collections feature.
 
-NOT independently verified against a live MDBList API key -- none was
-available in this environment and MDBList's API docs page is JS-rendered
-(no static reference to confirm exact field names against). Built from:
-  - MDBList's documented list-reference URL format
-    (``https://mdblist.com/lists/<user>/<slug>``), confirmed via Kometa's
-    own ``mdblist_list`` builder docs (a sibling project with the same
-    integration need).
-  - This project's own already-working ratings client
-    (``sources/mdblist.py``) for the base URL/auth convention
-    (``https://api.mdblist.com``, ``apikey`` query param).
-Parses the response defensively (several plausible field-name variants per
-value, same style as ``mdblist.py``'s ``_normalize_source``) so a minor
-field-naming mismatch degrades that one field to ``None`` instead of
-crashing the whole fetch. Flag this for live verification with a real
-MDBList API key before relying on it in production.
+Row format checked 2026-12-03 against real data -- the public, keyless
+``https://mdblist.com/lists/k0meta/christmas-extravaganza/json`` (641 rows of
+``{"id", "rank", "adult", "title", "tvdbid", "imdb_id", "mediatype",
+"release_year"}``) -- and Kometa's ``modules/mdblist.py``, which reads the API's
+``/lists/<user>/<slug>/items`` as ``{"movies": [...], "shows": [...]}`` (or
+``"items"``), the TMDb id from ``id``/``tmdbid``, and pages with ``offset`` until
+the ``X-Has-More`` header is false. ``rank`` counts in steps of 1000 (1000,
+2000, ...), so the rank used here is the row's position in rank order per media
+type. The key goes in ``?apikey=``: ``Authorization: Bearer`` is for MDBList
+OAuth tokens only and answers "Invalid OAuth token" to an API key (measured
+2026-12-03 with a real key).
+Field names are still read defensively (several variants per value).
 """
 from __future__ import annotations
 
@@ -77,6 +74,10 @@ def _media_type(v: Any) -> Optional[str]:
     return None
 
 
+#: Rows per request. shortcut: Kometa notes pages hold up to 1000; not measured with a key.
+PAGE_SIZE = 1000
+
+
 def _rows_from_response(data: Any) -> List[Dict[str, Any]]:
     """Tolerate a few plausible top-level response shapes: a bare list, or
     an object with an "items" list, or separate "movies"/"shows" lists."""
@@ -100,32 +101,42 @@ def fetch_list_items(
     """Fetch a public MDBList list's items by its web URL.
 
     Raises :class:`MdblistListError` on an unparseable URL or a non-2xx
-    response. ``limit`` (0 = no limit) caps how many rows are requested.
+    response. ``limit`` (0 = no limit) caps how many rows are fetched in all.
     """
     parsed = parse_list_url(url)
     if parsed is None:
         raise MdblistListError(f"not a recognisable MDBList list URL: {url!r}")
     username, slug = parsed
-    params: Dict[str, Any] = {"apikey": api_key}
-    if limit:
-        params["limit"] = limit
-    resp = httpx.get(f"{base_url}/lists/{username}/{slug}/items",
-                     params=params, timeout=timeout)
-    if resp.status_code >= 400:
-        raise MdblistListError(
-            f"GET {resp.request.url.path}: HTTP {resp.status_code}: {resp.text[:300]}")
-    rows = _rows_from_response(resp.json())
+    rows: List[Dict[str, Any]] = []
+    while not limit or len(rows) < limit:
+        params = {"apikey": api_key, "offset": len(rows),
+                  "limit": min(limit - len(rows), PAGE_SIZE) if limit else PAGE_SIZE}
+        resp = httpx.get(f"{base_url}/lists/{username}/{slug}/items", params=params,
+                         timeout=timeout)
+        if resp.status_code >= 400:
+            raise MdblistListError(
+                f"GET {resp.request.url.path}: HTTP {resp.status_code}: {resp.text[:300]}")
+        page = [r for r in _rows_from_response(resp.json()) if isinstance(r, dict)]
+        rows += page
+        if not page or resp.headers.get("X-Has-More", "false").lower() != "true":
+            break
+    rows = rows[:limit] if limit else rows
+    # Rank order (rank field, else list order), then position per media type.
+    order = sorted(range(len(rows)),
+                   key=lambda i: (_as_int(_first(rows[i], "rank", "position")) or 0, i))
+    seen: Dict[Optional[str], int] = {}
     out: List[MdblistListItem] = []
-    for i, row in enumerate(rows):
-        if not isinstance(row, dict):
-            continue
-        rank = _as_int(_first(row, "rank", "position")) or (i + 1)
+    for i in order:
+        row = rows[i]
+        media_type = _media_type(_first(row, "mediatype", "media_type", "type"))
+        seen[media_type] = seen.get(media_type, 0) + 1
         out.append(MdblistListItem(
-            rank=rank,
+            rank=seen[media_type],
             title=_first(row, "title", "name"),
             imdb_id=_first(row, "imdb_id", "imdbid", "imdb"),
-            tmdb_id=_as_int(_first(row, "tmdb_id", "tmdbid", "tmdb")),
-            media_type=_media_type(_first(row, "mediatype", "media_type", "type")),
+            tmdb_id=_as_int(_first(row, "tmdb_id", "tmdbid", "tmdb")
+                            or (row.get("ids") or {}).get("tmdb") or row.get("id")),
+            media_type=media_type,
         ))
     return out
 

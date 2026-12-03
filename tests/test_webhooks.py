@@ -386,3 +386,26 @@ def test_season_with_no_series_id_returns_none():
     target, reason = _resolve_apply_target(FakeCtx(jf, _tv_cfg(enabled=True)), "se1")
     assert target is None
     assert reason == "item type 'Season' is not Movie/Series(/Episode/Season)"
+
+
+def test_emby_library_new_schedules_the_item_and_test_event_is_acknowledged(client, monkeypatch):
+    """Emby's built-in Webhooks notifier sends Event/Item, not NotificationType/ItemId
+    (shape from Emby 4.10's /Webhooks/Sample and a live library.new, 2026-12-03)."""
+    _session(client)
+    seen = []
+    monkeypatch.setattr("finmeta.api.routes_webhooks._resolve_apply_target",
+                        lambda ctx, item_id: (seen.append(item_id) or "resolved-id", None))
+    token = client.post("/api/webhooks/jellyfin/regenerate").json()["url"].rsplit("/", 1)[-1]
+    url = f"/api/webhooks/jellyfin/{token}"
+    r = client.post(url, json={"Title": "Test Notification", "Event": "system.webhooktest",
+                               "Server": {"Version": "4.10.2.0"}})
+    assert r.json() == {"ok": True, "skipped": "test notification received"}
+    r = client.post(url, json={"Event": "system.notificationtest"})  # what "Send test" posts
+    assert r.json() == {"ok": True, "skipped": "test notification received"}
+    r = client.post(url, json={"Event": "library.deleted", "Item": {"Id": "41"}})
+    assert r.json()["skipped"] == "ignored notification type 'library.deleted'"
+    r = client.post(url, json={"Event": "library.new", "Item": {"Id": "42", "Type": "Movie"}})
+    assert r.json()["scheduled"] is True
+    assert seen == ["42"]
+    r = client.post(url, json={"Event": "library.new"})
+    assert r.json() == {"ok": True, "skipped": "no ItemId in payload"}

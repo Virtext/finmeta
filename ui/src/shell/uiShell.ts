@@ -5,18 +5,18 @@ export type UiShell = 'legacy' | 'modern';
 
 const KEY = 'finmeta_ui_shell';
 
-// Default is 'legacy' on purpose: an existing install should see exactly
-// what it saw yesterday until the operator opts in. ?ui=legacy|modern in
-// the URL always wins, so a broken modern shell can never lock anyone out.
+// Default is 'modern' (operator decision 2026-12-02): only a browser that
+// explicitly chose the classic interface keeps it. ?ui=legacy|modern in the
+// URL always wins, so a broken modern shell can never lock anyone out.
 export function getUiShell(): UiShell {
   try {
     const qp = new URLSearchParams(window.location.search).get('ui');
     if (qp === 'legacy' || qp === 'modern') return qp;
   } catch { /* ignore */ }
   try {
-    return window.localStorage.getItem(KEY) === 'modern' ? 'modern' : 'legacy';
+    return window.localStorage.getItem(KEY) === 'legacy' ? 'legacy' : 'modern';
   } catch {
-    return 'legacy';
+    return 'modern';
   }
 }
 

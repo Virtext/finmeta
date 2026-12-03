@@ -11,6 +11,7 @@ import type { HelpResp } from '../types';
 import { load as yamlLoad, dump as yamlDump } from 'js-yaml';
 import type { ItemLightView, LibItemsLightResp } from '../types';
 import PacksPanel from './PacksPanel';
+import { useServerInfo } from '../serverCaps';
 
 const PREVIEW_PAGE_SIZE = 200;   // same page size as LibraryBrowser.tsx's own list
 
@@ -154,6 +155,7 @@ interface PresetEntry { name: string; description?: string; style: any }
 interface Props { initialLibrary?: string | null }
 
 export default function OverlaysEditor({ initialLibrary }: Props) {
+  const server = useServerInfo().name;
   // ---- data -----------------------------------------------------------------
   const [presets, setPresets] = useState<PresetEntry[]>([]);
   const [userStyles, setUserStyles] = useState<{name:string;style:any}[]>([]);
@@ -436,7 +438,7 @@ export default function OverlaysEditor({ initialLibrary }: Props) {
       if (jfType !== 'movies' && jfType !== 'tvshows') {
         throw new Error(
           `can't create a config entry for "${libName}": unknown or unsupported `
-          + `Jellyfin collection type ${jfType ? `"${jfType}"` : '(library not found)'}`);
+          + `${server} collection type ${jfType ? `"${jfType}"` : '(library not found)'}`);
       }
       cfg.libraries[libName] = { type: jfType };
     }

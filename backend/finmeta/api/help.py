@@ -325,26 +325,20 @@ FEATURES: Dict[str, Dict[str, str]] = {
     # tab — not a single setting's tooltip, so it lives here rather than on
     # a config field.
     "guide.libraries": {"short": "Libraries",
-        "long": "A \"library\" in Finmeta is a name you choose (e.g. `Movies`, `Shows`) that maps "
-                "onto one real Jellyfin library and carries its own full settings: on/off, which "
-                "metadata fields to write, which artwork kinds, an overlay profile, artwork "
-                "selection, write method, theme song, Coming Soon. A Jellyfin library Finmeta "
-                "doesn't know about is never touched — `enabled` defaults to off specifically so a "
-                "newly-added Jellyfin library can't be written to by surprise. Collections, "
-                "playlists and schedules all reference libraries by this chosen name, not "
-                "Jellyfin's own internal id — renaming a library here breaks those references."},
+        "long": "A library in Finmeta is a name you choose (e.g. `Movies`, `Shows`) that points at"
+                " one library on your media server and carries its own settings: managed or not, "
+                "which NFO fields and artwork kinds to write, an overlay profile, artwork "
+                "selection and theme songs. A server library Finmeta does not know is never "
+                "touched, and a new one starts with `enabled` off so nothing is written by "
+                "surprise. Collections, playlists and schedules refer to libraries by this name, "
+                "so renaming a library here breaks those references."},
     "guide.write_method": {"short": "Artwork write method: sidecar",
-        "long": "`sidecar` is the only write method: Finmeta writes `poster.jpg`/`backdrop.jpg`/etc. "
-                "straight into the media folder next to the video file — the same convention "
-                "Kometa/TRaSH use; Jellyfin picks these up on its next scan. An alternative, "
-                "`jellyfin_api`, used to upload the image directly into Jellyfin's own database over "
-                "its API instead of touching the media folder. It was removed 2026-10-26: confirmed "
-                "running against a real library that when the item's media folder already has a "
-                "local poster/backdrop/logo/fanart file sitting next to the video (common for "
-                "scene-release folders or anything previously scraped by Kodi/Emby-style local "
-                "artwork), Jellyfin's own library scanning keeps re-asserting that local file — the "
-                "upload \"succeeded\" every apply, but Jellyfin never actually served the new image. "
-                "That made it unreliable for most real libraries, so sidecar is now the only option."},
+        "long": "Finmeta writes artwork as files next to the video (`poster.jpg`, `backdrop.jpg`, "
+                "...), the same convention Kometa and TRaSH use, and the media server picks them "
+                "up on its next refresh. This is the only method. An upload-over-API method "
+                "existed until October 2026, but servers keep preferring a local image file in the"
+                " media folder over an uploaded one, so uploads silently lost on most real "
+                "libraries and the method was removed."},
 }
 
 
@@ -359,7 +353,22 @@ def build_help(cfg) -> Dict[str, Dict[str, str]]:
         out[f"feature.{name}"] = feat
     for spec in secret_specs(cfg):
         out[f"secret.{spec.name}"] = {"short": spec.short, "long": spec.long}
+    name = _SERVER_NAMES.get(getattr(getattr(cfg, "server", None), "type", "jellyfin"))
+    if name:  # Emby/Silo: the help names the server in use, not always Jellyfin
+        for key, entry in out.items():
+            if key not in _JELLYFIN_ONLY_HELP:
+                out[key] = {k: v.replace("Jellyfin", name) if k in ("short", "long") else v
+                            for k, v in entry.items()}
     return out
+
+
+_SERVER_NAMES = {"emby": "Emby", "silo": "Silo"}
+# Entries whose "Jellyfin" means Jellyfin itself on every server type: Silo's
+# Jellyfin-compatible port, the Jellyfin-only webhook, and what was measured on Jellyfin.
+_JELLYFIN_ONLY_HELP = frozenset({
+    "server.type", "server.silo_api_url", "artwork_write_method",
+    "feature.guide.write_method", "feature.page.activity",
+})
 
 
 def providers_missing_help() -> list:

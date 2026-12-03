@@ -321,7 +321,7 @@ def _apply_api_action(action: ApiAction, jf: JellyfinClient, managed: Set[str]) 
         found = jf.get_collection_by_name(action.name)
         if found is not None and found.id not in managed:
             raise CollectionNotManaged(
-                f"collection {action.name!r} exists in Jellyfin but was not created by "
+                f"collection {action.name!r} exists on the media server but was not created by "
                 "Finmeta -- left untouched (Collections page: 'Let Finmeta manage')")
     if action.kind == "collection" and action.action == "sync":
         # S9f2: full membership reconciliation, used by preset collections.
@@ -563,8 +563,11 @@ def apply_plan(
                 continue
             # Validate hash
             actual_sha = hashlib.sha256(content).hexdigest()
-            if actual_sha != fw.content_sha256:
-                rendered = fw.kind in OVERLAID_KINDS and "season" not in fw.meta
+            source_changed = actual_sha != fw.content_sha256
+            if source_changed:
+                # A plain (un-badged) poster plans its clean base's own hash.
+                rendered = (fw.kind in OVERLAID_KINDS and "season" not in fw.meta
+                            and fw.content_sha256 != fw.meta.get("lock_sha256"))
                 if rendered or not fw.source_ref.startswith(
                         ("http://", "https://")):
                     # An overlaid poster's bytes come from the render cache;
@@ -645,7 +648,8 @@ def apply_plan(
             result.files_written += 1
             item_log_entries.append(
                 (_utcnow(), "info", f"wrote {status} {fw.kind} {target}"))
-            _maybe_lock_artwork(fw, item.item_id, config_dir)
+            # The lock follows the bytes now on disk, or the next plan rewrites them.
+            _maybe_lock_artwork(fw, item.item_id, config_dir, heal=source_changed)
         log_many(db_path, run_id, item_log_entries)
 
     # -- 3: API actions -----------------------------------------------------

@@ -543,7 +543,8 @@ export const installLogoPack = (name: string) =>
   j<InstallLogoPackResp>(`/api/assets/logo-packs/${enc(name)}/install`, { method: 'POST' });
 
 export const getConfig = () =>
-  j<{ yaml: string; parsed: any; gen: number; warnings?: { path: string; message: string }[] }>('/api/config');
+  j<{ yaml: string; parsed: any; gen: number; warnings?: { path: string; message: string }[];
+       server_capabilities?: string[] }>('/api/config');
 
 // S9d1: K9 default format rules from the backend (single source of truth --
 // the UI must not keep its own hardcoded copy).

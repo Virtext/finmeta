@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Icon, IconName } from '../ui';
 import { navigate } from './router';
 import { getLatestScan } from '../api';
+import { useServerCaps } from '../serverCaps';
 import { GROUP_LABELS, GROUP_ORDER } from '../components/HealthPage';
 
 interface NavItem { id: string; label: string; icon: IconName; path: string; }
@@ -23,6 +24,7 @@ const NAV: NavItem[] = [
   // artwork (shell/HealthShell.tsx wraps the shared HealthPage.tsx).
   { id: 'health', label: 'Health', icon: 'health', path: '/health' },
   { id: 'settings', label: 'Settings', icon: 'settings', path: '/settings' },
+  { id: 'setup', label: 'Setup guide', icon: 'check', path: '/setup' },
 ];
 
 export interface SidebarProps {
@@ -61,6 +63,8 @@ function HealthSubnav({ activePath }: { activePath: string }): React.ReactElemen
 
 export function Sidebar({ activePath, mobileOpen, onMobileClose }: SidebarProps): React.ReactElement {
   const activeTop = '/' + activePath.split('/')[1];
+  const caps = useServerCaps();
+  const nav = NAV.filter((item) => item.id !== 'collections' || !caps || caps.includes('collections'));
   return (
     <>
       {mobileOpen && <div className="fm-sidebar__backdrop" onClick={onMobileClose} />}
@@ -75,7 +79,7 @@ export function Sidebar({ activePath, mobileOpen, onMobileClose }: SidebarProps)
           <span className="fm-sidebar__name">Finmeta</span>
         </button>
         <nav>
-          {NAV.map((item) => (
+          {nav.map((item) => (
             <React.Fragment key={item.id}>
               <button
                 className={['fm-navitem', item.path === activeTop ? 'fm-navitem--active' : ''].filter(Boolean).join(' ')}

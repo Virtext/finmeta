@@ -25,7 +25,17 @@ class _Strict(BaseModel):
 # server + path mappings
 # ---------------------------------------------------------------------------
 
+_DEFAULT_KEY_ENVS = frozenset({"JELLYFIN_API_KEY", "EMBY_API_KEY", "SILO_API_KEY"})
+
+
 class ServerConfig(_Strict):
+    type: Literal["jellyfin", "emby", "silo"] = Field(
+        default="jellyfin",
+        description="Which media server Finmeta talks to.",
+        json_schema_extra={"tier": "expert", "help": "The kind of media server at `url`. `jellyfin` (default) or "
+        "`emby` (its `/emby` API prefix is added automatically -- do not put it in `base_path`). "
+        "`silo` (then `url` is Silo's Jellyfin-compatible port and `silo_api_url` its web port; "
+        "collections and playlists are not supported on Silo yet). See docs/SERVER_CAPABILITIES.md."})
     url: str = Field(
         description="Jellyfin server URL (scheme + host + port).",
         json_schema_extra={"tier": "basic", "help": "The address of your Jellyfin server, e.g. `http://jellyfin:8096` "
@@ -37,10 +47,11 @@ class ServerConfig(_Strict):
         "`http://home.example.com/jellyfin/System/Info`."})
     api_key_env: str = Field(
         default="JELLYFIN_API_KEY",
-        description="Name of the environment variable holding the Jellyfin API key.",
-        json_schema_extra={"help": "Only the *name* of the env var that holds your Jellyfin API key "
-        "(never the key itself). The key is read from that env var or from Settings. Changing this "
-        "name does not change where the key comes from — it just renames the lookup."})
+        description="Name of the environment variable holding the media server's API key.",
+        json_schema_extra={"help": "Only the *name* of the env var that holds your media server's API "
+        "key (never the key itself). The key is read from that env var or from Settings. It follows "
+        "`type`: `JELLYFIN_API_KEY`, `EMBY_API_KEY` or `SILO_API_KEY`; a name of your own is kept as is. "
+        "Changing this name does not change where the key comes from — it just renames the lookup."})
     base_path: Optional[str] = Field(
         default=None,
         description="Optional URL prefix when Jellyfin is behind a reverse proxy.",
@@ -60,20 +71,39 @@ class ServerConfig(_Strict):
         description="Per-request timeout for the Jellyfin client, in seconds.",
         json_schema_extra={"tier": "advanced", "help": "How long to wait, in seconds, for each Jellyfin request before "
         "giving up (default 30). Raise it for a slow or distant server."})
+    silo_api_url: Optional[str] = Field(
+        default=None,
+        description="Silo only: address of Silo's web port (its /api/v2).",
+        json_schema_extra={"tier": "expert", "help": "Only for `type: silo`. Silo answers the "
+        "Jellyfin API on one port (`url`, container port 8096) and its own API on its web port "
+        "(container port 8080), e.g. `http://silo:8080`. Finmeta reads items through `url` and gets "
+        "real file paths and triggers refreshes through this one. The same Silo API key (`sa_...`) "
+        "is used for both."})
+
+    @model_validator(mode="after")
+    def _silo_needs_api_url(self) -> "ServerConfig":
+        if self.type == "silo" and not self.silo_api_url:
+            raise ValueError("server.type 'silo' needs server.silo_api_url (Silo's web port)")
+        # A default name follows the server type (the UI saves every default back explicitly);
+        # a name of the user's own is kept.
+        if self.api_key_env in _DEFAULT_KEY_ENVS:
+            self.api_key_env = f"{self.type.upper()}_API_KEY"
+        return self
 
 
 class PathMapping(_Strict):
     """One Jellyfin-path -> local-path translation (SPEC override O6)."""
     jellyfin: str = Field(
-        description="Path as seen from Jellyfin (starts with its media root).",
-        json_schema_extra={"help": "The media path *as Jellyfin sees it*, e.g. `/media`. Every "
-        "Jellyfin path Finmeta touches is translated through this mapping before it is read from or "
-        "written to disk. A path with no mapping is skipped with an error (never guessed)."})
+        description="Folder as Jellyfin sees it.",
+        json_schema_extra={"help": "The folder as Jellyfin sees it, e.g. `/media`; Jellyfin's "
+                                   "library settings show it. The key is called `jellyfin` for "
+                                   "every server type."})
     local: str = Field(
-        description="Corresponding path on the local filesystem.",
-        json_schema_extra={"help": "The local path that maps to the Jellyfin path, e.g. "
-        "`/media` in the container or `/work/fixture/library` in dev. This is where sidecar files "
-        "(NFOs, artwork) are written."})
+        description="The same folder inside Finmeta's container.",
+        json_schema_extra={"help": "The same folder inside Finmeta's container, e.g. `/media` or "
+                                   "`/data/media`. Finmeta writes NFOs and artwork here, so it "
+                                   "must be writable. Settings warns when the folder does not "
+                                   "exist."})
 
 
 # ---------------------------------------------------------------------------
@@ -362,10 +392,12 @@ class ArtworkSelection(_Strict):
     preset: Literal["best_rated", "random_top_n"] = Field(
         default="best_rated",
         description="How the automatic choice is made among candidates.",
-        json_schema_extra={"tier": "basic", "help": "`best_rated` picks the highest-rated candidate (TMDb "
-        "`vote_average`, `vote_count` as tiebreak). `random_top_n` picks one of the top N "
-        "candidates — deterministically: the same item, kind and reshuffle count always give "
-        "the same image; use the Reshuffle button to change it."})
+        json_schema_extra={"tier": "basic", "help": "`best_rated` (default) takes the "
+                                                    "highest-rated candidate (TMDb vote average, "
+                                                    "vote count breaks ties). `random_top_n` picks"
+                                                    " one of the top N, the same one every run "
+                                                    "until you press Reshuffle. Keep `best_rated` "
+                                                    "unless you want variety."})
     top_n: int = Field(
         default=3, ge=1, le=50,
         description="How many of the best candidates `random_top_n` may choose from.",
@@ -457,18 +489,23 @@ class TvArtwork(_Strict):
         "chosen a poster for is left alone. Off by default."})
     episode_thumbs: bool = Field(
         default=False,
-        description="Write per-episode thumbnails.",
-        json_schema_extra={"tier": "expert", "help": "Reserved - Finmeta does not write episode thumbnails yet, so "
-        "this switch currently does nothing. It does not affect overlays: Jellyfin draws episode "
-        "cards from the season/show poster, not from the episode thumbnail."})
+        description="Not used yet (no effect).",
+        json_schema_extra={"tier": "expert", "help": "Not used yet: Finmeta does not write episode"
+                                                     " thumbnails, so this switch has no effect. "
+                                                     "Leave it off. It does not affect overlays "
+                                                     "either: the server draws episode cards from "
+                                                     "the season or show poster."})
 
 
 class _LibraryBase(_Strict):
     metadata: Metadata = Field(
         default_factory=Metadata,
         description="Metadata (NFO) settings for this library.",
-        json_schema_extra={"help": "Controls whether and what metadata NFO is written for this "
-        "library (enabled + which fields). See Metadata help."})
+        json_schema_extra={"help": "Whether Finmeta writes NFO files (`movie.nfo`, `tvshow.nfo`) "
+                                   "for this library, and which fields go into them. On by "
+                                   "default. Finmeta never overwrites an NFO that Sonarr, Radarr, "
+                                   "the media server or a person wrote: it only writes NFOs that "
+                                   "are missing or its own."})
     artwork: "MovieArtwork | TvArtwork" = Field(
         default_factory=MovieArtwork,
         description="Artwork settings for this library.",
@@ -478,8 +515,11 @@ class _LibraryBase(_Strict):
     theme_song: bool = Field(
         default=False,
         description="Copy the show's theme song from the local asset dir.",
-        json_schema_extra={"help": "Place a theme song for each show, sourced from the local asset "
-        "directory only (v1 does not download from YouTube — see SPEC override O2). Off by default."})
+        json_schema_extra={"help": "Copies a theme song for each show from your local asset folder"
+                                   " (`<asset folder>/<TMDb id>/theme.mp3`) into the show folder, "
+                                   "so the server plays it while you browse. Finmeta never "
+                                   "downloads theme songs. Off by default; turn it on only if your"
+                                   " asset folder has them."})
     enabled: bool = Field(
         default=False,
         description="Whether this library is managed at all.",
@@ -497,11 +537,10 @@ class _LibraryBase(_Strict):
         default_factory=list,
         description="Deprecated: overlay element names (use overlay_profile instead).",
         json_schema_extra={"deprecated": True,
-        "help": "Deprecated (S9d4c). Kept only so older configs keep loading: at config-load time, "
-        "a non-empty list here with no profile (or a profile with no `elements`) is migrated into "
-        "an auto-generated profile `<library>-auto` holding this list, assigned via `overlay_profile`. "
-        "From then on only the profile is read. Set `overlay_profile` + `overlays.profiles` directly "
-        "instead of this list in new configs."})
+        "help": "Old setting, kept so older configs still load. Use the library's overlay profile "
+                "instead. When an old config has a list here and no profile, Finmeta turns the "
+                "list into a profile named `<library>-auto` when it loads the config. Leave it "
+                "empty."})
 
 
     artwork_selection: Optional[ArtworkSelection] = Field(
@@ -513,15 +552,18 @@ class _LibraryBase(_Strict):
     artwork_write_method: Optional[Literal["sidecar"]] = Field(
         default=None,
         description="Per-library artwork write method override (None = inherit global).",
-        json_schema_extra={"help": "`sidecar` is the only write method (see the global "
-        "`artwork_write_method` for why `jellyfin_api` was removed 2026-10-26) -- this override "
-        "can no longer actually differ from the global setting. Kept only so an older "
-        "config.yml with this key already set keeps loading."})
+        json_schema_extra={"help": "Per-library override of `artwork_write_method`. `sidecar` is "
+                                   "the only method, so there is nothing to override: leave this "
+                                   "unset. It is kept only so older configs that set it still "
+                                   "load."})
 
     poster_rotation: PosterRotation = Field(
         default_factory=PosterRotation,
         description="Scheduled poster reshuffle for this library's top-rated items.",
-        json_schema_extra={"help": "Off by default. See PosterRotation help."})
+        json_schema_extra={"help": "Gives this library's highest-rated titles a fresh poster on a "
+                                   "timer, picked from their top candidates. Off by default. "
+                                   "`item_count` sets how many titles (default 5), `cron` when it "
+                                   "runs (default Sundays 04:00)."})
 
     @model_validator(mode="after")
     def _apply_poster_rotation_requirements(self) -> "_LibraryBase":
@@ -556,8 +598,11 @@ class TvLibrary(_LibraryBase):
     artwork: TvArtwork = Field(
         default_factory=TvArtwork,
         description="TV artwork settings.",
-        json_schema_extra={"help": "TV artwork options (poster, backdrop, logo, season_posters, "
-        "episode_thumbs). See each option's help."})
+        json_schema_extra={"help": "Which artwork files Finmeta writes for this TV library: "
+                                   "poster, backdrop, logo, landscape and season posters (picked "
+                                   "by hand per season). Each is off until you turn it on. A good "
+                                   "start is poster and logo; turn on backdrop if your server's "
+                                   "theme shows backgrounds."})
 
 
 LibraryConfig = Annotated[
@@ -574,9 +619,9 @@ class OverlayStyle(_Strict):
     position: str = Field(
         default="top_left",
         description="Base corner/edge for the overlay block.",
-        json_schema_extra={"help": "Default anchor for overlay elements (e.g. `top_left`, "
-        "`bottom_left`). Individual elements can override this. The fine-grained layout is managed "
-        "in the Overlay editor (later S9 session)."})
+        json_schema_extra={"help": "Where badges are anchored by default, e.g. `top_left` or "
+                                   "`bottom_left`. Each element can get its own position in the "
+                                   "Overlay Studio. Default `top_left`."})
     margin: int = Field(
         default=20,
         description="Pixel margin from the poster edge.",
@@ -626,11 +671,13 @@ class StatusOverlayConfig(_Strict):
     create_collections: bool = Field(
         default=False,
         description="Also create a Jellyfin collection per status (e.g. 'New Season Soon').",
-        json_schema_extra={"tier": "advanced", "help": "Off by default. When on, every TV show with a computed status "
-        "(see the `status` overlay element) is added to a Jellyfin collection named after that "
-        "status -- one collection per status value present, created the same way as "
-        "`collections` (SPEC override O1, no collection.nfo). Override a status's collection name "
-        "via `collection_names`."})
+        json_schema_extra={"tier": "advanced", "help": "Off by default. When on, every TV show "
+                                                       "with a status (see the `status` overlay "
+                                                       "element) joins a collection named after "
+                                                       "that status, one collection per status "
+                                                       "present, kept in sync like your other "
+                                                       "collections. Rename a status's collection "
+                                                       "with `collection_names`."})
     collection_names: Dict[str, str] = Field(
         default_factory=dict,
         description="Override the default collection name for a status (status key -> name).",
@@ -649,10 +696,9 @@ class TrendingListConfig(_Strict):
         "Trakt Trending Movies/TV Shows mirrors you can point at directly."})
     collection_name: str = Field(
         description="Jellyfin collection name to create/sync from this list.",
-        json_schema_extra={"help": "The Jellyfin collection this list's matched items are added to "
-        "(SPEC override O1 -- created via the Jellyfin API, no collection.nfo). Only items already "
-        "present in a managed library and matched by TMDb id are added; items MDBList lists that "
-        "aren't in your library are skipped (not downloaded -- see K7b)."})
+        json_schema_extra={"help": "The collection on the media server that this list fills. Only "
+                                   "titles already in a managed library (matched by TMDb id) are "
+                                   "added; titles you do not have are skipped, never downloaded."})
     limit: int = Field(
         default=0,
         ge=0,
@@ -749,10 +795,11 @@ class OverlaysConfig(_Strict):
     style: OverlayStyle = Field(
         default_factory=OverlayStyle,
         description="Base overlay style (position, fonts, colors).",
-        json_schema_extra={"help": "Global defaults for the overlay compositor (position, margin, "
-        "font size, colors, radius). Per-element layout lives under ``user_styles`` and is edited in "
-        "the Overlay editor. The compositor renders from the original poster so re-runs never stack "
-        "(SPEC override O7)."})
+        json_schema_extra={"help": "The base look every badge starts from: anchor position, "
+                                   "margin, font size, colours and corner radius. Elements and "
+                                   "saved styles can override it in the Overlay Studio. Badges are"
+                                   " always drawn on the original poster, so running again never "
+                                   "stacks them."})
     user_styles: Dict[str, dict] = Field(
         default_factory=dict,
         description="User-edited overlay style documents, keyed by name.",
@@ -956,15 +1003,18 @@ class BackupConfig(_Strict):
     keep_runs: int = Field(
         default=50, ge=0,
         description="How many plan files and apply run records to keep (0 = keep every one).",
-        json_schema_extra={"tier": "advanced", "help": "Audit 2026-11-11 'C1': every `finmeta plan` "
-        "writes `<config>/runs/plan-<ts>.json`, and every apply writes "
-        "`<config>/runs/run-<id>/manifest.json` (needed for undo) -- neither was ever pruned, so "
-        "this directory only grows, and the overlay render cache can only shrink as fast as these "
-        "plan files age out of it. After each apply, Finmeta keeps the newest this-many of each "
-        "kind and deletes the rest. Pruning a run's manifest only affects `undo` for THAT run (it "
-        "falls back to restoring from backups, which have their own independent retention under "
-        "`backup_retention_days`) -- it does not touch any backup copy. `0` disables this and keeps "
-        "every plan file and run record forever."})
+        json_schema_extra={"tier": "advanced", "help": "How many plan files and apply records "
+                                                       "Finmeta keeps in `<config>/runs/` (newest "
+                                                       "first, default 50 of each). An apply "
+                                                       "record is what `finmeta undo` reads; a run"
+                                                       " whose record was pruned can still be "
+                                                       "undone from its backups, which this "
+                                                       "setting never deletes (see "
+                                                       "`backup_retention_days`). Keeping fewer "
+                                                       "also lets the overlay render cache shrink "
+                                                       "sooner. `0` keeps everything. Leave it at "
+                                                       "50 unless the config folder grows too "
+                                                       "large."})
 
 
 class ScanChecks(_Strict):
@@ -979,44 +1029,49 @@ class ScanChecks(_Strict):
     artwork: bool = Field(
         default=True,
         description="Check that managed poster/backdrop/logo/landscape artwork exists.",
-        json_schema_extra={"help": "SC1. Reports artwork that is missing on disk AND in Jellyfin "
-        "(Finmeta can download it), files Jellyfin has not picked up yet (it needs to re-read the "
-        "folder), and images Jellyfin has but Finmeta owns no file for. Only the kinds a library "
-        "actually manages are checked."})
+        json_schema_extra={"help": "Reports artwork that is missing on disk and on the server "
+                                   "(Finmeta can download it), files the server has not picked up "
+                                   "yet (it needs to re-read the folder), and images the server "
+                                   "has but Finmeta owns no file for. Only the kinds a library "
+                                   "manages are checked. On by default."})
     media: bool = Field(
         default=True,
         description="Check resolution/HDR information on the video streams.",
-        json_schema_extra={"help": "SC3. Reports items Jellyfin never probed (no video stream, or "
-        "no height), 4K items with no HDR information (the HDR badge silently disappears), and "
-        "files whose NAME claims something the streams deny (e.g. `2160p HDR` on a 1080p SDR "
-        "stream). Costs one extra batched Jellyfin request per ~50 items."})
+        json_schema_extra={"help": "Reports items the server never probed (no video stream or no "
+                                   "height), 4K items with no HDR information (the HDR badge "
+                                   "silently disappears) and files whose name claims something the"
+                                   " streams deny (e.g. `2160p HDR` on a 1080p SDR stream). One "
+                                   "extra batched server request per ~50 items. On by default."})
     duplicates: bool = Field(
         default=True,
         description="Check for the same title appearing twice.",
-        json_schema_extra={"help": "SC4. Reports items in one library that share a TMDb/IMDb id, "
-        "two movies that resolve to the same folder (they would fight over the same poster.jpg), "
-        "and items holding several versions. Report-only: Finmeta never deletes or moves media."})
+        json_schema_extra={"help": "Reports items in one library that share a TMDb or IMDb id, two"
+                                   " movies that resolve to the same folder (they would fight over"
+                                   " one `poster.jpg`) and items holding several versions. Report "
+                                   "only: Finmeta never deletes or moves media. On by default."})
     metadata: bool = Field(
         default=True,
         description="Check for missing or wrong metadata.",
-        json_schema_extra={"help": "SC2. Reports items with no TMDb/IMDb id at all (nothing "
-        "downstream can work without one) and empty overview/year/genres/studio fields. A deep "
-        "scan adds the match checks: items TMDb cannot match, and items whose year is more than a "
-        "year off TMDb's -- which in practice means the item is matched to the wrong title."})
+        json_schema_extra={"help": "Reports items with no TMDb or IMDb id (nothing else can work "
+                                   "without one) and empty overview, year, genre or studio fields."
+                                   " A deep scan also reports items TMDb cannot match and items "
+                                   "whose year is more than a year off TMDb's, which usually means"
+                                   " a wrong match. On by default."})
     episodes: bool = Field(
         default=True,
         description="Check for missing seasons and episodes (deep scan, needs Sonarr).",
-        json_schema_extra={"help": "SC5. Deep scan only. Asks Sonarr which monitored episodes have "
-        "aired but have no file, grouped per season, and flags a monitored season with no files at "
-        "all. Costs one Sonarr request per series. Finmeta never writes to Sonarr -- the finding "
-        "links there instead. Series Sonarr does not know are reported as info, and nothing is "
-        "reported at all when no Sonarr instance is configured."})
+        json_schema_extra={"help": "Deep scan only, and only with Sonarr set up. Asks Sonarr which"
+                                   " monitored episodes have aired without a file, grouped per "
+                                   "season, and flags a monitored season with no files at all. One"
+                                   " Sonarr request per series. Finmeta never writes to Sonarr: "
+                                   "the finding links there instead. On by default."})
     artwork_quality: bool = Field(
         default=True,
         description="Check the resolution and sanity of the artwork files on disk.",
-        json_schema_extra={"help": "SC6. Reads the header of each artwork file Finmeta manages "
-        "(no full decode) and reports images narrower than `min_artwork_width`, suspiciously "
-        "small files (placeholders/truncated downloads) and files no image library can read."})
+        json_schema_extra={"help": "Reads the header of each artwork file Finmeta manages (no full"
+                                   " decode) and reports images narrower than `min_artwork_width`,"
+                                   " suspiciously small files (placeholders, truncated downloads) "
+                                   "and files no image library can read. On by default."})
 
 
 class ScanArtworkWidths(_Strict):
@@ -1090,8 +1145,10 @@ class ScanConfig(_Strict):
     min_artwork_width: ScanArtworkWidths = Field(
         default_factory=ScanArtworkWidths,
         description="Minimum acceptable artwork width per kind.",
-        json_schema_extra={"help": "Per-kind width floors for the artwork-quality check. "
-        "See ScanArtworkWidths."})
+        json_schema_extra={"help": "The narrowest artwork, in pixels, the quality check accepts "
+                                   "per kind. Defaults: poster 680, backdrop 1920, logo 400, "
+                                   "landscape 1000. Narrower images are reported as low "
+                                   "resolution. `0` turns the check off for that kind."})
     checks: ScanChecks = Field(
         default_factory=ScanChecks,
         description="Which check groups the scan runs.",
@@ -1148,15 +1205,24 @@ class Config(_Strict):
         "refuse to write anything — the API/CLI only produce a plan. Set to `false` to allow "
         "real writes. See `POST /api/runs`."})
     server: ServerConfig = Field(
-        description="Jellyfin server connection settings.",
-        json_schema_extra={"help": "Where Finmeta's Jellyfin is and which env var holds its API key. "
-        "See ServerConfig help."})
+        description="Media server connection settings.",
+        json_schema_extra={"help": "Which media server Finmeta talks to (Jellyfin, Emby or Silo), "
+                                   "where it is and where its API key comes from. Check it with "
+                                   "the Test button."})
     path_mappings: List[PathMapping] = Field(
         default_factory=list,
-        description="Jellyfin-path -> local-path translations.",
-        json_schema_extra={"tier": "basic", "help": "The set of path mappings used to translate every Jellyfin path "
-        "to a local path before touching disk (SPEC override O6). An unmapped path is skipped with an "
-        "error, never guessed."})
+        description="Server path -> Finmeta path translations.",
+        json_schema_extra={"tier": "basic", "help": "Tells Finmeta where the media server's files "
+                                                    "are inside Finmeta's own container. Each "
+                                                    "mapping pairs a folder as the server sees it "
+                                                    "with the same folder as Finmeta sees it. "
+                                                    "Every path from the server goes through these"
+                                                    " before Finmeta reads or writes a file; a "
+                                                    "path with no mapping is skipped and reported,"
+                                                    " never guessed. Add one mapping per media "
+                                                    "root. With Silo, map its real library folders"
+                                                    " (e.g. `/mnt/media`), not the `/silo/...` "
+                                                    "paths its Jellyfin-compatible port shows."})
     language: str = Field(
         default="en-US",
         description="Preferred metadata/artwork language.",
@@ -1165,9 +1231,11 @@ class Config(_Strict):
     artwork_language_fallback: List[Optional[str]] = Field(
         default_factory=lambda: [None],
         description="Ordered artwork language fallbacks (null = textless).",
-        json_schema_extra={"tier": "advanced", "help": "Ordered fallback languages for artwork, e.g. `[en, null]`. A "
-        "`null` entry means 'prefer textless artwork'. Finmeta walks this list and uses the first "
-        "language that has a matching image."})
+        json_schema_extra={"tier": "advanced", "help": "Languages to try for artwork, in order, "
+                                                       "after your main `language`. `null` means "
+                                                       "textless art. Default `[null]`: your "
+                                                       "language first, then textless. Example: "
+                                                       "`[en, null]` adds English before textless."})
     artwork_selection: ArtworkSelection = Field(
         default_factory=ArtworkSelection,
         description="Global automatic artwork selection settings.",
@@ -1177,29 +1245,29 @@ class Config(_Strict):
         default="sidecar",
         description="How poster/backdrop/logo/landscape artwork is written (metadata NFO and "
         "theme songs are always sidecar files; Jellyfin has no API for either).",
-        json_schema_extra={"tier": "expert", "help": "`sidecar` -- the only write method, and the only value this "
-        "field accepts. Writes poster.jpg/backdrop.jpg/etc. directly into the media folder next "
-        "to the video file. The alternative this field used to also accept, `jellyfin_api` "
-        "(uploads straight to Jellyfin via `POST /Items/{id}/Images/{type}`, never touching the "
-        "media folder), was removed 2026-10-26: confirmed against a real library that Jellyfin's "
-        "own scanning keeps re-asserting a local poster/backdrop/logo/fanart file as "
-        "authoritative over an API-uploaded one, so it could never reliably override an item "
-        "whose media folder already had local artwork -- which is to say, most real libraries. "
-        "Field kept (rather than removed outright) only so an older config.yml with this key "
-        "already set to `sidecar` keeps loading."})
+        json_schema_extra={"tier": "expert", "help": "How artwork reaches the media server. "
+                                                     "`sidecar` is the only method: Finmeta writes"
+                                                     " `poster.jpg`, `backdrop.jpg` and the other "
+                                                     "images into the media folder next to the "
+                                                     "video file, and the server reads them on its"
+                                                     " next refresh. Leave it at `sidecar`. An "
+                                                     "upload-over-API method existed until October"
+                                                     " 2026; servers kept preferring local image "
+                                                     "files over uploaded ones, so it was removed."})
     backup_retention_days: int = Field(
         default=14,
         ge=0,
         description="Days a superseded backup copy spends in trash before permanent deletion.",
-        json_schema_extra={"tier": "advanced", "help": "S9d5: every file write backs up the previous version "
-        "(SPEC override O5). Without cleanup these pile up forever. On each apply, Finmeta "
-        "moves every superseded backup copy (i.e. not the very first one ever made for a "
-        "path, and not the most recent one) into `<config>/trash/`; a trash entry is then "
-        "permanently deleted once it has sat there for this many days. The FIRST backup ever "
-        "made for a path (the true pre-Finmeta original, needed for overlay re-renders to "
-        "never stack badges -- SPEC override O7, and for a full undo) and the MOST RECENT "
-        "backup (needed to undo the latest run) are never touched, regardless of this "
-        "setting. Set to `0` to disable cleanup and keep every backup forever."})
+        json_schema_extra={"tier": "advanced", "help": "Every write backs up the file it replaces."
+                                                       " For each path Finmeta always keeps the "
+                                                       "first backup (the original from before "
+                                                       "Finmeta, which overlays are drawn from so "
+                                                       "badges never stack) and the newest one "
+                                                       "(needed to undo the latest run). Backups "
+                                                       "in between move to `<config>/trash/` on "
+                                                       "each apply and are deleted after this many"
+                                                       " days. Default 14. `0` turns the clean-up "
+                                                       "off and keeps every backup."})
     sources: SourcesConfig = Field(
         default_factory=SourcesConfig,
         description="Metadata/artwork source settings + precedence.",
@@ -1221,12 +1289,14 @@ class Config(_Strict):
     overlays: OverlaysConfig = Field(
         default_factory=OverlaysConfig,
         description="Global overlay compositor style defaults.",
-        json_schema_extra={"help": "Global defaults for the poster overlay compositor (position, "
-        "fonts, colors, radius). Per-element layout is managed in the Overlay editor (later S9 "
-        "session)."})
+        json_schema_extra={"help": "Overlay settings shared by all libraries: the base style, "
+                                   "saved styles, overlay profiles, format rules and badge packs. "
+                                   "A library picks a profile, and the profile decides which "
+                                   "badges are drawn. Edit them on the Overlays page (Overlay "
+                                   "Studio)."})
     status_overlay: StatusOverlayConfig = Field(
         default_factory=StatusOverlayConfig,
-        description="TV show status (K7a) settings: recent-days window + optional collections.",
+        description="TV show status settings: recent-days window and optional collections.",
         json_schema_extra={"help": "Settings for the TV show `status` overlay element (computed "
         "from Sonarr -- new series, new season soon, upcoming finale, returning, ended, etc.). The "
         "element itself is enabled per overlay profile like any other (`elements: [status, ...]`); "
@@ -1239,9 +1309,13 @@ class Config(_Strict):
     collections: List[CollectionConfig] = Field(
         default_factory=list,
         description="Collections to create in Jellyfin.",
-        json_schema_extra={"help": "Collections Finmeta creates and keeps in sync in Jellyfin. Each "
-        "is one of `tmdb_collection`, `filter`, or `list`. Created via the Jellyfin API and defined "
-        "here (no collection.nfo — SPEC override O1)."})
+        json_schema_extra={"help": "Your own collections, kept in sync on the media server. Each "
+                                   "is a `tmdb_collection` (a TMDb movie collection), a `filter` "
+                                   "(genre, year and rating rules) or a `list` (TMDb ids you "
+                                   "pick). Finmeta creates them through the server's API; nothing "
+                                   "is written into the media folders. The built-in presets "
+                                   "(charts, studios, networks, holidays, awards) live on the "
+                                   "Collections page."})
     collection_presets: List[str] = Field(
         default_factory=list,
         description="Active built-in preset collection ids (S9f2).",

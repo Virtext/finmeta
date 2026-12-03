@@ -169,15 +169,22 @@ class SetManaged(BaseModel):
 def _refuse_if_dry_run(ctx: AppContext) -> None:
     if ctx.config.dry_run:
         raise HTTPException(status_code=409, detail="dry_run is true -- Finmeta changes nothing "
-                            "in Jellyfin until it is set to false (Settings)")
+                            f"in {ctx.config.server.type.capitalize()} until it is set to false "
+                            "(Settings)")
 
 
 def _jf_call(ctx: AppContext, fn):
     jf = ctx.make_jellyfin()
+    caps = getattr(jf, "capabilities", None)
+    if isinstance(caps, frozenset) and "collections" not in caps:  # Silo level A; mocks pass
+        jf.close()
+        raise HTTPException(status_code=409, detail="this media server does not support "
+                            "collections (yet)")
     try:
         return fn(jf)
     except JellyfinError as exc:
-        raise HTTPException(status_code=502, detail=f"jellyfin error: {exc}") from exc
+        raise HTTPException(status_code=502,
+                            detail=f"{ctx.config.server.type} error: {exc}") from exc
     finally:
         jf.close()
 

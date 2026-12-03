@@ -19,6 +19,7 @@ import { ActivityShell } from './ActivityShell';
 import { HealthShell } from './HealthShell';
 import { CommandPalette } from './CommandPalette';
 import { NotBuiltYet } from './NotBuiltYet';
+import { SetupGuidePage } from './SetupGuidePage';
 import './shell.css';
 
 const TITLES: Record<string, string> = {
@@ -33,6 +34,7 @@ const TITLES: Record<string, string> = {
   activity: 'Activity',
   health: 'Health',
   settings: 'Settings',
+  setup: 'Setup guide',
 };
 
 function ModernShell(): React.ReactElement {
@@ -110,7 +112,8 @@ function ModernShell(): React.ReactElement {
           {section === 'settings' && <SettingsShell />}
           {section === 'activity' && <ActivityShell />}
           {section === 'health' && <HealthShell dryRun={dryRun ?? true} />}
-          {!['overview', 'library', 'artwork', 'overlays', 'profiles', 'packs', 'collections', 'automation', 'settings', 'activity', 'health'].includes(section) && (
+          {section === 'setup' && <SetupGuidePage />}
+          {!['overview', 'library', 'artwork', 'overlays', 'profiles', 'packs', 'collections', 'automation', 'settings', 'activity', 'health', 'setup'].includes(section) && (
             <NotBuiltYet title={TITLES[section] ?? section} />
           )}
         </div>
