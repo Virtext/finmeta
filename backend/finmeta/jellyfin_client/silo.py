@@ -126,15 +126,21 @@ class SiloClient(JellyfinClient):
 
     # -- real paths ------------------------------------------------------------
     def _load_catalog(self, kind: str) -> Dict[str, Dict[str, Any]]:
-        return {str(it["tmdb_id"]): it
-                for it in self._paged("/admin/catalog/items", type=kind, include_file_paths="true")
-                if it.get("tmdb_id") and it.get("content_id")}
+        """Catalog entries by ``tmdb:<id>``, ``tvdb:<id>`` and ``imdb:<id>``."""
+        out: Dict[str, Dict[str, Any]] = {}
+        for it in self._paged("/admin/catalog/items", type=kind, include_file_paths="true"):
+            if not it.get("content_id"):
+                continue
+            for src in ("tmdb", "tvdb", "imdb"):
+                if it.get(f"{src}_id"):
+                    out.setdefault(f"{src}:{it[f'{src}_id']}", it)
+        return out
 
-    def _entry(self, kind: str, tmdb: str) -> Optional[Dict[str, Any]]:
+    def _entry(self, kind: str, keys: Sequence[str]) -> Optional[Dict[str, Any]]:
         cat = self._catalog.get(kind)
-        if cat is None or tmdb not in cat:
+        if cat is None or not any(k in cat for k in keys):
             cat = self._catalog[kind] = self._load_catalog(kind)  # once more on a miss: new titles
-        return cat.get(tmdb)
+        return next((cat[k] for k in keys if k in cat), None)
 
     def _files(self, series_cid: str) -> List[Dict[str, Any]]:
         """A series' episode files: file_path, observed_root_path, season/episode numbers."""
@@ -178,10 +184,12 @@ class SiloClient(JellyfinClient):
         if kind in ("Season", "Episode"):
             self._fix_child(d)
             return
-        tmdb = str((d.get("ProviderIds") or {}).get("Tmdb") or "")
-        if kind not in ("Movie", "Series") or not tmdb:
+        # A series can come with only Tvdb/Imdb ids (2026-12-05): TMDb first, then those.
+        pids = {k.lower(): str(v) for k, v in (d.get("ProviderIds") or {}).items() if v}
+        keys = [f"{src}:{pids[src]}" for src in ("tmdb", "tvdb", "imdb") if src in pids]
+        if kind not in ("Movie", "Series") or not keys:
             return
-        entry = self._entry("movie" if kind == "Movie" else "series", tmdb)
+        entry = self._entry("movie" if kind == "Movie" else "series", keys)
         if entry is None:
             d["Path"] = None  # not in Silo's catalog (yet): unmapped -> skipped
             return
@@ -263,7 +271,10 @@ class SiloClient(JellyfinClient):
 
     @staticmethod
     def _collection_item(c: Dict[str, Any]) -> Item:
-        poster = c.get("poster_url") or ""
+        # Silo draws a collage of member posters for a collection without one: that
+        # is no poster (Finmeta's would never replace it otherwise, 2026-12-05). The
+        # signed URL's exp/sig change over time, so only its path is the tag.
+        poster = "" if c.get("poster_is_collage") else (c.get("poster_url") or "").split("?", 1)[0]
         return Item(id=str(c["id"]), name=c.get("title") or "", type="BoxSet",
                     child_count=c.get("item_count"),
                     image_tags={"Primary": poster} if poster else {})

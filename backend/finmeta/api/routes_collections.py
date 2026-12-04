@@ -146,8 +146,9 @@ def preset_poster_preview(
 
 manage_router = APIRouter(prefix="/api/collections", tags=["collections"])
 
-# Jellyfin item ids are GUIDs; validated because they go into Jellyfin URL paths.
-_ID_RE = r"^[0-9a-fA-F-]{32,36}$"
+# Jellyfin item ids are GUIDs, Silo's v2 collection ids digit strings; validated
+# because they go into media-server URL paths.
+_ID_RE = r"^(?:[0-9a-fA-F-]{32,36}|[0-9]{1,20})$"
 _ID = Path(pattern=_ID_RE)
 JfId = Annotated[str, Field(pattern=_ID_RE)]
 

@@ -4,6 +4,15 @@ What changed in each Finmeta release, written for the people running it.
 Each version also has a page under [Releases](https://github.com/Virtext/finmeta/releases),
 built from this file, and a matching Docker image: `ghcr.io/virtext/finmeta:<version>`.
 
+## [2.4.3] - 2026-12-05
+
+> Three Silo collection fixes: collections can be edited, every series can be added, and Finmeta's collection posters replace Silo's collage.
+
+### Fixed
+- **Silo: editing a collection failed with HTTP 422.** Silo's collection ids are numbers, and the Collections page only accepted Jellyfin-style ids.
+- **Silo: some series could not be added to a collection.** Silo can list a series with only its TVDB and IMDb ids. Finmeta looked for the series in Silo by TMDb id only, so adding it failed with "no Silo content id for item". It now tries the TMDb, TVDB and IMDb id in that order.
+- **Silo: collections kept a collage instead of Finmeta's poster.** Silo draws a collage of member posters for a collection without a poster. Finmeta took the collage for a poster someone else had set and left it alone. A collage now counts as no poster, so the next run sets Finmeta's.
+
 ## [2.4.2] - 2026-12-05
 
 > Locked artwork stays locked when the media server gives a title a new item id, so applies stop rewriting images that did not change.

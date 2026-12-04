@@ -323,3 +323,51 @@ def test_silo_pins_a_written_local_image_its_current_one_overrides():
         "original_url": local, "type": "poster", "provider_id": "local"}
     assert "pin_local_images" in client.capabilities
     client.close()
+
+
+@respx.mock
+def test_silo_maps_a_series_without_a_tmdb_provider_id_by_tvdb_or_imdb():
+    """Silo's compat item for a series can carry only Imdb/Tvdb ids (seen
+    2026-12-05): without a fallback it got no content id, so adding it to a
+    collection failed with "no Silo content id for item ..."."""
+    client = _silo()
+    _silo_info()
+    respx.get("http://jf/Items").mock(return_value=httpx.Response(200, json={"Items": [
+        {"Id": "s1", "Type": "Series", "ProviderIds": {"Tvdb": "81189", "Imdb": "tt1"}},
+        {"Id": "s2", "Type": "Series", "ProviderIds": {"Imdb": "tt2"}},
+        {"Id": "s3", "Type": "Series", "ProviderIds": {"Imdb": "tt9"}}], "TotalRecordCount": 3}))
+    respx.get("http://web/api/v2/admin/catalog/items").mock(return_value=httpx.Response(200, json={
+        "items": [{"type": "series", "content_id": "series-tvdb-81189", "tmdb_id": 1396,
+                   "tvdb_id": 81189, "imdb_id": "tt1", "library_ids": ["2"]},
+                  {"type": "series", "content_id": "series-tvdb-5", "tvdb_id": 5, "imdb_id": "tt2",
+                   "library_ids": ["2"]}],
+        "page": {"has_more": False}}))
+    respx.get(url__regex=r"http://web/api/v2/admin/items/.*/files").mock(
+        return_value=httpx.Response(200, json={"items": [], "page": {"has_more": False}}))
+    respx.get("http://jf/Items/s3").mock(return_value=httpx.Response(200, json={
+        "Id": "s3", "Type": "Series", "ProviderIds": {"Imdb": "tt9"}}))
+    client.get_items()
+    assert client._content_id("s1") == ("s1", "series-tvdb-81189")
+    assert client._content_id("s2") == ("s2", "series-tvdb-5")
+    with pytest.raises(ValueError, match="no Silo content id"):
+        client._content_id("s3")
+    client.close()
+
+
+@respx.mock
+def test_silo_collage_is_no_poster_and_the_tag_ignores_the_url_signature():
+    """Silo shows a collage for a collection without a poster, so Finmeta took it
+    for someone else's poster and never set its own (2026-12-05). Its poster URLs
+    carry exp/sig query values that change over time."""
+    client = _silo()
+    _silo_info()
+    respx.get("http://web/api/v2/admin/collections").mock(return_value=httpx.Response(200, json={
+        "items": [
+            {"id": "1", "title": "Top", "poster_is_collage": True,
+             "poster_url": "/api/v2/artwork/collection-images/a/collage/w300.b.webp?exp=1&sig=x"},
+            {"id": "2", "title": "Own", "poster_is_collage": False,
+             "poster_url": "/api/v2/artwork/collection-images/c/poster/w300.d.webp?exp=1&sig=y"}]}))
+    tags = {c.name: c.image_tags for c in client.get_collections()}
+    assert tags == {"Top": {}, "Own": {
+        "Primary": "/api/v2/artwork/collection-images/c/poster/w300.d.webp"}}
+    client.close()

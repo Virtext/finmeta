@@ -200,3 +200,14 @@ def test_config_reports_the_server_capabilities(live):
     c, jf, cfg = live
     caps = c.get("/api/config").json()["server_capabilities"]
     assert "collections" in caps and caps == sorted(caps)
+
+
+def test_silo_collection_ids_are_digit_strings(live):
+    """Silo's v2 collection ids are digits, not GUIDs (HTTP 422 before, 2026-12-05)."""
+    c, jf, cfg = live
+    sid = "154953144806207019"
+    assert c.post(f"/api/collections/{sid}/items", json={"add": [A], "remove": []}).status_code == 200
+    jf.add_to_collection.assert_called_once_with(sid, [A])
+    assert c.put(f"/api/collections/{sid}/managed", json={"managed": True}).status_code == 200
+    assert c.delete(f"/api/collections/{sid}").status_code == 200
+    jf.delete_collection.assert_called_once_with(sid)
