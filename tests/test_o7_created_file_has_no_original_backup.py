@@ -229,3 +229,93 @@ def test_pruned_create_manifest_falls_back_to_the_locked_clean_base(tmp_path):
     )
     assert fw2.meta["lock_sha256"] == clean_sha
     assert fw2.source_ref.startswith(str(config_dir))
+
+
+def test_unlocked_remote_candidate_is_not_swapped_for_a_backup(tmp_path):
+    """2026-12-04, movie library showed every badge twice. Poster rotation and
+    Re-pick clear the artwork lock, so ``clean_sha256`` is None; with the
+    "create" manifest pruned (keep_runs) the oldest backup is Finmeta's own
+    overlaid output and was trusted blindly -> badges composited onto badges
+    (and the freshly picked poster ignored). A remote candidate is never
+    Finmeta output: render from it."""
+    config_dir = tmp_path / "config"
+    target = tmp_path / "media" / "poster.jpg"
+    target.parent.mkdir(parents=True)
+    candidate = _poster((10, 20, 30))
+
+    target.write_bytes(_poster((200, 0, 0)))       # stands in for an earlier overlaid output
+    backup("run-200-bbbbbb", target, config_dir=config_dir)   # no "create" manifest left
+
+    fw = overlay_file_write(
+        target_path=target, candidate_bytes=candidate, candidate_ref="https://tmdb/new.jpg",
+        badges=[TextBadge(text="v2")], style=STYLE, config_dir=config_dir,
+    )
+    assert fw.source_ref == "https://tmdb/new.jpg"
+    assert fw.meta["lock_sha256"] == hashlib.sha256(candidate).hexdigest()
+
+
+def test_rendered_posters_carry_the_overlay_mark():
+    from finmeta.engine.overlay import has_overlay_mark, render_poster
+    from finmeta.engine.overlay_render import render_overlay_jpeg
+    clean = _poster()
+    assert not has_overlay_mark(clean)
+    assert has_overlay_mark(render_poster(clean, [TextBadge(text="4K")], STYLE))
+    assert has_overlay_mark(render_overlay_jpeg(clean, {}))
+    assert not has_overlay_mark(b"not an image")
+
+
+def test_marked_backup_is_never_the_base_even_when_the_lock_matches(tmp_path):
+    """A lock taken from an already-overlaid base (the 2026-12-04 doubled
+    movie) matches that backup's hash; the mark still vetoes it."""
+    from finmeta.engine.overlay import render_poster
+    config_dir = tmp_path / "config"
+    target = tmp_path / "media" / "poster.jpg"
+    target.parent.mkdir(parents=True)
+    overlaid = render_poster(_poster((200, 0, 0)), [TextBadge(text="old")], STYLE)
+    target.write_bytes(overlaid)
+    backup("run-200-bbbbbb", target, config_dir=config_dir)
+    candidate = _poster((10, 20, 30))
+
+    fw = overlay_file_write(
+        target_path=target, candidate_bytes=candidate, candidate_ref=str(target),
+        badges=[TextBadge(text="v2")], style=STYLE, config_dir=config_dir,
+        clean_sha256=hashlib.sha256(overlaid).hexdigest(),
+    )
+    assert fw.source_ref == str(target)
+    assert fw.meta["lock_sha256"] == hashlib.sha256(candidate).hexdigest()
+
+
+def test_marked_candidate_without_a_clean_alternative_is_refused(tmp_path):
+    import pytest
+    from finmeta.engine.overlay import OverlaidBaseError, render_poster
+    target = tmp_path / "media" / "poster.jpg"
+    overlaid = render_poster(_poster(), [TextBadge(text="old")], STYLE)
+    with pytest.raises(OverlaidBaseError):
+        overlay_file_write(
+            target_path=target, candidate_bytes=overlaid, candidate_ref="https://srv/poster",
+            badges=[TextBadge(text="v2")], style=STYLE, config_dir=tmp_path / "config",
+        )
+
+
+def test_pruned_runs_keep_their_history_and_created_by_finmeta(tmp_path):
+    """2026-12-04: keep_runs deleted the manifests that showed how a doubled
+    poster was written, and made created_by_finmeta blind. Pruned manifest
+    entries now land in runs/history.jsonl, with the poster's base."""
+    import json
+    from finmeta.engine.runs import HISTORY_FILE, prune_runs_dir
+    config_dir = tmp_path / "config"
+    target = tmp_path / "media" / "poster.jpg"
+    record(Manifest(run_id="run-100-aaaaaa", files=[RunFile(
+        path=str(target), status="create", kind="poster",
+        base_ref="https://tmdb/x.jpg", base_sha256="abc")]), config_dir=config_dir)
+    _manifest("run-200-bbbbbb", target, "overwrite", config_dir, backup_relpath="media/poster.jpg")
+    _manifest("run-300-cccccc", tmp_path / "media" / "other.jpg", "create", config_dir)
+
+    assert prune_runs_dir(config_dir, keep=1) == 2
+    assert not (config_dir / "runs" / "run-100-aaaaaa").exists()
+    assert created_by_finmeta(target, config_dir=config_dir) is True
+    lines = [json.loads(x) for x in (config_dir / "runs" / HISTORY_FILE).read_text().splitlines()]
+    first = next(x for x in lines if x["run_id"] == "run-100-aaaaaa")
+    assert (first["status"], first["kind"], first["base_ref"], first["base_sha256"]) == (
+        "create", "poster", "https://tmdb/x.jpg", "abc")
+    assert {x["run_id"] for x in lines} == {"run-100-aaaaaa", "run-200-bbbbbb"}

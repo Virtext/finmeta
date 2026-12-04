@@ -9,14 +9,29 @@ an explicit ``db_path`` so tests can point it at a temp file.
 """
 from __future__ import annotations
 
+import logging
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from finmeta.sqlite_conn import shared_connection
 
 DEFAULT_DB_PATH = Path("config") / "jobs.db"
+logger = logging.getLogger(__name__)
+
+# One finish listener per jobs.db (2.4 notifications): every run type ends in
+# finish_run, so this is the single place to hear about it. Keyed by db path so
+# test contexts with their own tmp db never see each other's runs.
+_finish_listeners: Dict[str, Callable[[str, str], None]] = {}
+
+
+def set_finish_listener(db_path: Path, fn: Optional[Callable[[str, str], None]]) -> None:
+    """Call ``fn(run_id, status)`` after every :func:`finish_run` on ``db_path``."""
+    if fn is None:
+        _finish_listeners.pop(str(db_path), None)
+    else:
+        _finish_listeners[str(db_path)] = fn
 
 
 def _utcnow() -> str:
@@ -126,6 +141,12 @@ def finish_run(
                files_unchanged=?, api_calls=? WHERE run_id=?""",
             (_utcnow(), status, files_written, files_unchanged, api_calls, run_id),
         )
+    fn = _finish_listeners.get(str(db_path))
+    if fn is not None:
+        try:
+            fn(run_id, status)
+        except Exception:  # a listener must never fail the run it reports on
+            logger.exception("finish listener failed for run %s", run_id)
 
 
 def log(db_path: Path, run_id: str, level: str, message: str) -> None:

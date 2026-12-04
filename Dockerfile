@@ -66,6 +66,7 @@ RUN pip install --no-cache-dir --upgrade pip \
 
 COPY --from=ui-builder /src/backend/finmeta/web ./backend/finmeta/web
 COPY config/config.template.yml ./config.template.yml
+COPY CHANGELOG.md ./CHANGELOG.md
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh \

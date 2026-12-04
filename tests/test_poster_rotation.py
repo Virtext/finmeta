@@ -9,6 +9,7 @@ routes_runs.py) that calls the same job function on demand.
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Dict, List, Optional
 from unittest.mock import MagicMock
 
@@ -61,6 +62,18 @@ class TestTopRatedItemIds:
             [_movie("unrated", None), _movie("rated", 1.0)],
         )
         assert top_rated_item_ids(jf, "Movies", 5, ["Movie"]) == ["rated"]
+
+    def test_asks_for_provider_ids_so_silo_can_fill_the_rating(self):
+        jf = FakeJf(Library(name="Movies", item_id="lib1", collection_type="movies"), [])
+        seen = {}
+        orig = jf.iter_items
+
+        def spy(**kw):
+            seen.update(kw)
+            return orig(**kw)
+        jf.iter_items = spy
+        top_rated_item_ids(jf, "Movies", 5, ["Movie"])
+        assert "ProviderIds" in seen["fields"].split(",")
 
     def test_unknown_library_returns_empty(self):
         jf = FakeJf(Library(name="Movies", item_id="lib1", collection_type="movies"), [])
@@ -252,3 +265,64 @@ def test_item_count_allows_large_libraries_but_stays_bounded():
     assert PosterRotation(enabled=True, item_count=1000).item_count == 1000
     with pytest.raises(ValidationError):
         PosterRotation(enabled=True, item_count=1001)
+
+
+class TestRebuildPostersRoute:
+    """2026-12-04 repair for doubled overlays: clear the library's poster locks
+    that point at a local file (it can be an already-overlaid base) and start
+    one apply. Locks on a source URL are clean and stay."""
+
+    def test_unknown_library_404(self, tmp_path, monkeypatch):
+        ctx = _rotation_api_context(tmp_path, monkeypatch, _rotation_fake_jf([]),
+                                    rotation_enabled=False)
+        with TestClient(create_app(ctx)) as client:
+            assert client.post("/api/libraries/Nope/posters/rebuild").status_code == 404
+
+    def test_clears_only_this_librarys_poster_locks_and_starts_an_apply(self, tmp_path, monkeypatch):
+        jf = _rotation_fake_jf([_movie("a", 9.0), _movie("b", None)])
+        ctx = _rotation_api_context(tmp_path, monkeypatch, jf, rotation_enabled=False)
+        ov = ctx.overrides
+        ov.set_lock("a", "poster", "/config/backups/run-1/a/poster.jpg", "1")
+        ov.set_lock("a", "backdrop", "/config/backups/run-1/a/backdrop.jpg", "2")
+        ov.set_lock("b", "season_poster:1", "/media/b/season01-poster.jpg", "3")
+        ov.set_lock("b", "poster", "https://x/b.jpg", "5")   # a source URL is a clean base: kept
+        ov.set_lock("other", "poster", "/config/backups/run-1/o/poster.jpg", "4")
+        ov.set_lock("c", "poster", "/config/backups/run-1/c/poster.jpg", "6" * 64)
+        jf._items.append(_movie("c", 5.0))
+        bases = Path(ctx.config_dir) / "cache" / "bases"   # a stored clean copy keeps its lock
+        bases.mkdir(parents=True)
+        (bases / ("6" * 64)).write_bytes(b"clean")
+        with TestClient(create_app(ctx)) as client:
+            r = client.post("/api/libraries/Movies/posters/rebuild")
+        assert r.status_code == 200, r.text
+        assert r.json()["unlocked"] == 2
+        assert r.json()["job_id"]
+        assert ov.get_lock("a", "poster") is None
+        assert ov.get_lock("b", "season_poster:1") is None
+        assert ov.get_lock("a", "backdrop") is not None
+        assert ov.get_lock("b", "poster") is not None
+        assert ov.get_lock("c", "poster") is not None
+        assert ov.get_lock("other", "poster") is not None
+
+    def test_queued_when_a_run_is_active(self, tmp_path, monkeypatch):
+        """Audit 2026-12-04: the locks are already cleared, so a busy run slot
+        queues the apply behind it instead of answering 409."""
+        ctx = _rotation_api_context(tmp_path, monkeypatch, _rotation_fake_jf([_movie("a", 1.0)]),
+                                    rotation_enabled=False)
+        ctx.overrides.set_lock("a", "poster", "/config/backups/run-1/a/poster.jpg", "1" * 64)
+        assert ctx.claim_run("run-busy-000000", action="apply")
+        with TestClient(create_app(ctx)) as client:
+            r = client.post("/api/libraries/Movies/posters/rebuild")
+        assert r.status_code == 200, r.text
+        assert r.json() == {"job_id": None, "unlocked": 1, "queued": True}
+        assert ("apply", "Movies", 1) in ctx.peek_library_queue()
+        assert ctx.overrides.get_lock("a", "poster") is None
+
+    def test_refused_under_dry_run(self, tmp_path, monkeypatch):
+        ctx = _rotation_api_context(tmp_path, monkeypatch, _rotation_fake_jf([_movie("a", 1.0)]),
+                                    rotation_enabled=False)
+        ctx.overrides.set_lock("a", "poster", "https://x/a.jpg", "1")
+        ctx.config.dry_run = True
+        with TestClient(create_app(ctx)) as client:
+            assert client.post("/api/libraries/Movies/posters/rebuild").status_code == 409
+        assert ctx.overrides.get_lock("a", "poster") is not None

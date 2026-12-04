@@ -135,7 +135,7 @@ def test_health(client):
     assert r.status_code == 200
     body = r.json()
     assert body["status"] == "ok"
-    assert body["version"] == "2.3.0"
+    assert body["version"] == "2.4.0"
     assert body["dry_run"] is True
     assert body["active_run"] is None
     assert body["active_run_scope"] is None
@@ -1180,3 +1180,101 @@ def test_load_config_wraps_oserror_in_configerror(tmp_path):
     missing = tmp_path / "does-not-exist.yml"
     with pytest.raises(ConfigError, match=str(missing)):
         load_config(missing)
+
+
+# ---------------------------------------------------------------------------
+# 2.4: one stored media-server key per server type (+ one-time migration)
+# ---------------------------------------------------------------------------
+
+def _set_server_type(cfg_dir, server_type):
+    cfg_file = cfg_dir / "config.yml"
+    text = cfg_file.read_text().replace("server:\n  type: emby\n", "server:\n")
+    if server_type != "jellyfin":
+        text = text.replace("server:\n", f"server:\n  type: {server_type}\n", 1)
+    cfg_file.write_text(text)
+
+
+def _new_context(cfg_dir):
+    return AppContext(str(cfg_dir / "config.yml"), config_dir=str(cfg_dir),
+                      db_path=str(cfg_dir / "jobs.db"),
+                      overrides_path=str(cfg_dir / "overrides.db"),
+                      plan_builder=_fake_plan, candidates_provider=_fake_candidates)
+
+
+def _clear_server_key_env(monkeypatch):
+    for var in ("JELLYFIN_API_KEY", "EMBY_API_KEY", "SILO_API_KEY", "FINMETA_SECRET_KEY"):
+        monkeypatch.delenv(var, raising=False)
+
+
+def test_server_key_per_type_switching_keeps_each_key(client, context, tmp_config, monkeypatch):
+    _clear_server_key_env(monkeypatch)
+    r = client.put("/api/secrets/jellyfin_api_key", json={"value": "jf-key-1111"})
+    assert r.status_code == 200
+    assert context.make_jellyfin().token == "jf-key-1111"
+
+    _set_server_type(tmp_config, "emby")
+    assert context.reload() == (True, None)
+    secrets = client.get("/api/secrets").json()["secrets"]
+    assert "emby_api_key" in secrets and "jellyfin_api_key" not in secrets
+    assert secrets["emby_api_key"]["short"] == "Emby API key"
+    assert secrets["emby_api_key"]["configured"] is False  # never the Jellyfin key
+    assert client.put("/api/secrets/jellyfin_api_key", json={"value": "x"}).status_code == 404
+    assert client.put("/api/secrets/emby_api_key", json={"value": "emby-key-2222"}).status_code == 200
+    assert context.make_jellyfin().token == "emby-key-2222"
+
+    _set_server_type(tmp_config, "jellyfin")
+    assert context.reload() == (True, None)
+    assert context.make_jellyfin().token == "jf-key-1111"  # not overwritten by the Emby save
+    assert context.secrets.get("emby_api_key") == "emby-key-2222"
+
+
+def test_server_key_env_follows_type(context, tmp_config, monkeypatch):
+    _clear_server_key_env(monkeypatch)
+    monkeypatch.setenv("EMBY_API_KEY", "env-emby-3333")
+    context.secrets.set("emby_api_key", "store-emby")
+    _set_server_type(tmp_config, "emby")
+    context.reload()
+    assert context.make_jellyfin().token == "env-emby-3333"
+
+
+def test_server_key_migration_copies_once_to_current_type(tmp_config, monkeypatch):
+    from finmeta.api.secrets import SecretsStore
+    _clear_server_key_env(monkeypatch)
+    SecretsStore(tmp_config / "secrets.yml").set("jellyfin_api_key", "old-shared-4444")
+    _set_server_type(tmp_config, "emby")
+
+    ctx = _new_context(tmp_config)
+    assert ctx.secrets.get("emby_api_key") == "old-shared-4444"
+    assert ctx.secrets.get("jellyfin_api_key") == "old-shared-4444"  # nothing deleted
+    assert ctx.make_jellyfin().token == "old-shared-4444"
+
+    # once: a later restart (or another type) never copies again
+    ctx.secrets.delete("emby_api_key")
+    _set_server_type(tmp_config, "silo")
+    cfg_file = tmp_config / "config.yml"
+    cfg_file.write_text(cfg_file.read_text().replace(
+        "  type: silo\n", "  type: silo\n  silo_api_url: http://fake:8080\n"))
+    ctx2 = _new_context(tmp_config)
+    assert ctx2.secrets.get("silo_api_key") is None
+    assert ctx2.secrets.get("emby_api_key") is None
+
+
+def test_server_key_migration_never_overwrites(tmp_config, monkeypatch):
+    from finmeta.api.secrets import SecretsStore
+    _clear_server_key_env(monkeypatch)
+    store = SecretsStore(tmp_config / "secrets.yml")
+    store.set("jellyfin_api_key", "old-shared-5555")
+    store.set("emby_api_key", "own-emby-6666")
+    _set_server_type(tmp_config, "emby")
+    assert _new_context(tmp_config).secrets.get("emby_api_key") == "own-emby-6666"
+
+
+def test_server_key_migration_noop_on_jellyfin(tmp_config, monkeypatch):
+    from finmeta.api.secrets import SecretsStore
+    _clear_server_key_env(monkeypatch)
+    SecretsStore(tmp_config / "secrets.yml").set("jellyfin_api_key", "jf-7777")
+    ctx = _new_context(tmp_config)
+    assert sorted(ctx.secrets.names()) == ["jellyfin_api_key"]
+    # the check ran: switching to Emby later must not pick up the Jellyfin key
+    _set_server_type(tmp_config, "emby")
+    assert _new_context(tmp_config).secrets.get("emby_api_key") is None

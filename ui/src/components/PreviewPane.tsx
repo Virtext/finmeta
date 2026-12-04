@@ -5,6 +5,8 @@ import {
 import type { FileWrite, ItemLightView, PlanResp, SeasonView } from '../types';
 import { FileStatusBadge, StatusBadge } from '../badges';
 import CandidatePicker from './CandidatePicker';
+import ExplainPanel from './ExplainPanel';
+import FieldLocks from './FieldLocks';
 
 interface Props {
   item: ItemLightView | null;
@@ -131,7 +133,11 @@ export default function PreviewPane(p: Props) {
             ) : !p.plan && p.loading ? (
               <img className="poster-img" src={itemImageUrl(p.item.item_id, 'poster', 320, p.item.poster_tag)} alt="" />
             ) : (
-              <div className="poster-img poster-fallback">no poster</div>
+              <div className="poster-img poster-fallback">
+                no poster
+                {/* Most common cause: the server's paths don't map to Finmeta's mounts. */}
+                <small>Wrong path mapping? Check Settings › General › path_mappings › Detect.</small>
+              </div>
             )}
             {p.plan && (
               <div className="poster-chip">
@@ -239,6 +245,9 @@ export default function PreviewPane(p: Props) {
             </tbody>
           </table>
         )}
+
+        {p.plan && <ExplainPanel plan={p.plan} />}
+        <FieldLocks itemId={p.item.item_id} onChanged={p.onSkipChanged} />
 
         <CandidatePicker
           itemId={p.item.item_id} seasons={seasons} onSeasonsChange={setSeasons}

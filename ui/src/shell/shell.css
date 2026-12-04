@@ -202,3 +202,37 @@
 .fm-subnav__item:hover { background: var(--surface-3); color: var(--text); }
 .fm-subnav__item--active { background: var(--surface-3); color: var(--text); font-weight: 500; }
 .fm-subnav__n { font-variant-numeric: tabular-nums; opacity: 0.7; }
+
+/* S12e: alert bell, What's new tab */
+.fm-bell { position: relative; display: inline-flex; }
+.fm-bell__count {
+  position: absolute; top: -2px; right: -2px; min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: 999px; background: var(--danger); color: #fff;
+  font-size: 10px; line-height: 16px; text-align: center; pointer-events: none;
+}
+.fm-bell__menu {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 50;
+  width: 340px; max-width: calc(100vw - 32px); max-height: 420px; overflow-y: auto;
+  background: var(--surface-1); border: 1px solid var(--border-strong); border-radius: var(--r-md);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+}
+.fm-bell__head { display: flex; justify-content: space-between; align-items: center; padding: 9px 12px; border-bottom: 1px solid var(--border); font-weight: 500; }
+.fm-bell__link { background: none; border: 0; color: var(--accent); cursor: pointer; font-size: 12px; }
+.fm-bell__link:disabled { opacity: 0.45; cursor: default; }
+.fm-bell__empty { padding: 16px 12px; color: var(--text-faint); font-size: 13px; }
+.fm-bell__row {
+  display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left;
+  padding: 9px 12px; background: none; border: 0; border-bottom: 1px solid var(--border);
+  color: var(--text-muted); cursor: pointer; font-size: 13px;
+}
+.fm-bell__row:hover { background: var(--surface-3); }
+.fm-bell__row--unread { color: var(--text); border-left: 2px solid var(--accent); }
+.fm-bell__n { color: var(--text-faint); }
+.fm-bell__time { font-size: 11.5px; color: var(--text-faint); }
+
+.fm-navitem__stack { display: flex; flex-direction: column; min-width: 0; flex: 1; text-align: left; }
+.fm-navitem__ver, .fm-navitem__sub { color: var(--text-faint); font-size: 11.5px; }
+.fm-navitem__sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fm-navitem__dot { width: 7px; height: 7px; border-radius: 999px; background: var(--accent); flex: none; }
+.fm-whatsnew__sub { list-style: none; margin-left: 16px; color: var(--text-faint); }
+.fm-whatsnew__date { color: var(--text-faint); font-size: 12px; }

@@ -28,6 +28,41 @@ from pydantic import BaseModel, ConfigDict
 
 from finmeta.config.models import OverlayStyle
 from finmeta.engine.plan import FileWrite, WritePlan
+
+# JPEG comment on every overlaid poster Finmeta renders (2026-12-04). A base
+# image carrying it is Finmeta's own output: compositing onto it stacks two
+# badge layers, so overlay_file_write never uses one as the original.
+OVERLAY_MARK = b"finmeta-overlay"
+
+
+class OverlaidBaseError(ValueError):
+    """The only base image available already carries Finmeta's overlay."""
+
+
+def overlay_mark(src: Union[bytes, Path]) -> Optional[bytes]:
+    """The overlay mark of a JPEG (bytes or file), or None. Reads the header only.
+
+    The mark is ``OVERLAY_MARK`` or ``OVERLAY_MARK:<render key>``; the key is
+    a hash of every render input (see plan_builder._render_key)."""
+    try:
+        with Image.open(io.BytesIO(src) if isinstance(src, bytes) else src) as im:
+            comment = im.info.get("comment")
+    except Exception:
+        return None
+    return comment if isinstance(comment, bytes) and comment.startswith(OVERLAY_MARK) else None
+
+
+def has_overlay_mark(data: bytes) -> bool:
+    """True when ``data`` is a JPEG Finmeta rendered with overlays."""
+    return overlay_mark(data) is not None
+
+
+def stored_base_shas(config_dir: Path) -> set:
+    """SHA-256 names of the clean bases kept under config/cache/bases."""
+    try:
+        return {p.name for p in (Path(config_dir) / "cache" / "bases").iterdir() if p.is_file()}
+    except OSError:
+        return set()
 from finmeta.engine.runs import find_original_backup
 
 JPEG_QUALITY = 92
@@ -240,7 +275,7 @@ def render_poster(
 
     final = base.convert("RGB")
     buf = io.BytesIO()
-    final.save(buf, format="JPEG", quality=JPEG_QUALITY)
+    final.save(buf, format="JPEG", quality=JPEG_QUALITY, comment=OVERLAY_MARK)
     return buf.getvalue()
 
 
@@ -294,6 +329,55 @@ def resolve_badges(
 
 def _overlay_cache_path(digest: str, config_dir: Path) -> Path:
     return Path(config_dir) / "cache" / "overlay" / f"{digest}.jpg"
+
+
+# Clean poster bases (2026-12-04): the source image an overlay is drawn on,
+# kept by its SHA-256 (the artwork lock's sha). Later renders read it from
+# here instead of downloading it again, and it can never carry our badges.
+def _base_path(sha: str, config_dir: Path) -> Path:
+    return Path(config_dir) / "cache" / "bases" / sha
+
+
+def read_clean_base(sha: Optional[str], *, config_dir: Optional[Path]) -> Optional[bytes]:
+    """The stored clean base with this SHA-256, or None (missing, changed or marked)."""
+    if not sha or config_dir is None:
+        return None
+    try:
+        data = _base_path(sha, Path(config_dir)).read_bytes()
+    except OSError:
+        return None
+    return data if sha256(data) == sha and not has_overlay_mark(data) else None
+
+
+def _store_clean_base(data: bytes, sha: str, config_dir: Path) -> None:
+    p = _base_path(sha, Path(config_dir))
+    if p.is_file():
+        return
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(f".{sha}.tmp")
+        tmp.write_bytes(data)
+        tmp.replace(p)
+    except OSError:
+        logger.warning("could not store the clean poster base %s", sha[:12], exc_info=True)
+
+
+def prune_clean_bases(config_dir: Path, keep: set, min_age_days: float = 30) -> int:
+    """Delete stored bases no artwork lock refers to, once older than ``min_age_days``
+    (a plan that was never applied stores bases too)."""
+    root = Path(config_dir) / "cache" / "bases"
+    if not root.is_dir():
+        return 0
+    cutoff = time.time() - min_age_days * 86400
+    removed = 0
+    for p in root.iterdir():
+        try:
+            if p.name not in keep and p.stat().st_mtime < cutoff:
+                p.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def read_overlay_cache(digest: str, *, config_dir: Optional[Path]) -> Optional[bytes]:
@@ -388,10 +472,21 @@ def overlay_file_write(
             # A backup that isn't the locked clean base is Finmeta's own earlier
             # output whose "create" manifest was pruned (2026-11-20):
             # compositing onto it stacks two badge layers.
-            if (clean_sha256 is None or sha256(bk_bytes) == clean_sha256
-                    or str(Path(candidate_ref)) == str(Path(target_path))):
+            # No lock (rotation / Re-pick cleared it) + a remote candidate: that
+            # candidate is clean, the backup may be our own output (2026-12-04).
+            if (clean_sha256 is None and not candidate_ref.startswith(("http://", "https://"))
+                    or clean_sha256 is not None and sha256(bk_bytes) == clean_sha256
+                    or str(Path(candidate_ref)) == str(Path(target_path))) \
+                    and not has_overlay_mark(bk_bytes):
                 original_bytes = bk_bytes
                 original_ref = str(bk)
+    if has_overlay_mark(original_bytes):
+        raise OverlaidBaseError(
+            "the poster base already carries Finmeta's overlay; Re-pick the poster")
+    original_sha = sha256(original_bytes)
+    if config_dir is not None and original_ref.startswith(("http://", "https://")):
+        # Only a fresh source download is known clean; a legacy backup may hold our output.
+        _store_clean_base(original_bytes, original_sha, Path(config_dir))
 
     if render_fn is not None:
         overlaid = render_fn(original_bytes)
@@ -409,7 +504,7 @@ def overlay_file_write(
         # S9d5: the CLEAN (non-overlaid) base this was rendered from -- what
         # engine.executor locks on first successful apply so later runs never
         # re-query sources for this item+kind (see OverrideStore.set_lock).
-        meta={"lock_ref": original_ref, "lock_sha256": sha256(original_bytes)},
+        meta={"lock_ref": original_ref, "lock_sha256": original_sha},
     )
 
 

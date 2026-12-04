@@ -99,6 +99,10 @@ class TmdbClient:
         self.limiter.wait()
         self._http_calls += 1
         resp = self._http.get(self.base_url + path, params={**clean, "api_key": self.api_key})
+        if resp.status_code == 401:
+            from finmeta.engine import alerts  # lazy: finmeta.engine imports this module
+            alerts.record("key_rejected", "key_rejected:tmdb", "TMDb rejected the API key",
+                          link="#/settings")
         if resp.status_code != 200:
             raise TmdbError(f"TMDb GET {path} -> HTTP {resp.status_code}")
         data: dict = resp.json()

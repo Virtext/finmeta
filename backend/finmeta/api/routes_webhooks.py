@@ -133,6 +133,7 @@ def _submit_or_queue(context: AppContext, target_id: str) -> None:
     happily queues (``run_service._worker`` drains it) as runs immediately."""
     run_id, err = submit_run(context, "apply", item_id=target_id)
     if run_id:
+        context.webhook_runs.add(run_id)  # shortcut: added after start; an apply is never that fast
         logger.info("webhook: delayed apply started for item %s (run %s)", target_id, run_id)
     else:
         context.queue_webhook_item(target_id)

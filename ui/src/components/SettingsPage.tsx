@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  getSecrets, putSecret, deleteSecret, testService, testArrConfig, getHelp,
+  getSecrets, putSecret, deleteSecret, testService, testArrConfig, getHelp, detectPathMappings,
+  getNotificationStatus, testNotification,
   getImageWriting, setImageWriting,
   getConfig, putConfig, logout, getProviders, getRatingSources,
   getJellyfinWebhookStatus, regenerateJellyfinWebhook, disableJellyfinWebhook,
 } from '../api';
-import type { ArrTestConfigBody } from '../api';
+import type { ArrTestConfigBody, NotifyStatus, PathDetectRow } from '../api';
 import * as YAML from 'js-yaml';
 import OverlaysEditor from './OverlaysEditor';
 import ProfilesPanel from './ProfilesPanel';
@@ -35,7 +36,7 @@ interface Props {
   hideRedundantTabs?: boolean;
 }
 
-type Tab = 'general' | 'local' | 'external' | 'secrets' | 'ratings' | 'overlays' | 'libraries' | 'schedules' | 'trending' | 'collections' | 'advanced';
+type Tab = 'general' | 'local' | 'external' | 'secrets' | 'ratings' | 'overlays' | 'libraries' | 'schedules' | 'trending' | 'collections' | 'notifications' | 'advanced';
 
 // SPEC_S13.md S13b item 1: cross-category search over GET /api/help's config
 // entries. help keys are dotted paths from help.py's iter_config_fields walk
@@ -58,6 +59,7 @@ const TAB_FOR_SEGMENT: Record<string, Tab> = {
   schedules: 'schedules',
   trending: 'trending',
   collections: 'collections', collection_presets: 'collections',
+  notifications: 'notifications',
 };
 function tabForHelpKey(key: string): Tab {
   if (key === 'sources.local' || key.startsWith('sources.local.')) return 'local';
@@ -76,6 +78,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'schedules', label: 'Schedules' },
   { id: 'trending', label: 'Trending' },
   { id: 'collections', label: 'Collections' },
+  { id: 'notifications', label: 'Notifications' },
   { id: 'advanced', label: 'Advanced' },
 ];
 
@@ -204,11 +207,6 @@ function ConfigField({
 const SERVER_NAMES: Record<string, string> = { jellyfin: 'Jellyfin', emby: 'Emby', silo: 'Silo' };
 /** Display name of the configured media server (server.type). */
 const serverName = (cfg: any): string => SERVER_NAMES[cfg?.server?.type] ?? 'Jellyfin';
-
-/** The media server key's label follows server.type (its env var does too: config.models). */
-function serverSecret(sec: SecretView, name: string): SecretView {
-  return sec.name === 'jellyfin_api_key' ? { ...sec, short: `${name} API key` } : sec;
-}
 
 function SecretField({
   secret, onSave, onDelete,
@@ -585,6 +583,132 @@ function TestTyped({ app, form }: { app: 'sonarr' | 'radarr'; form: ArrInstance 
   );
 }
 
+const NOTIFY_EVENTS: [string, string][] = [
+  ['run_failed', 'A run failed'],
+  ['apply_changes', 'An apply wrote files'],
+  ['webhook_items', 'The webhook processed a new title'],
+  ['scan_new_findings', 'A health scan found new issues'],
+];
+const NOTIFY_CHANNELS: { id: string; label: string; secret: string }[] = [
+  { id: 'ntfy', label: 'ntfy', secret: 'ntfy_token' },
+  { id: 'discord', label: 'Discord', secret: 'discord_webhook_url' },
+  { id: 'gotify', label: 'Gotify', secret: 'gotify_token' },
+  { id: 'email', label: 'E-mail', secret: 'smtp_password' },
+];
+
+/** 2.4: outbound notifications. One message per run; tokens live in the Settings store. */
+function NotificationsTab({ configParsed, helpFor, saveConfigPatch, secret, saveSecret, removeSecret }: {
+  configParsed: any;
+  helpFor: (key: string) => string | undefined;
+  saveConfigPatch: (pathParts: string[], value: any) => Promise<void>;
+  secret: (name: string) => SecretView | null;
+  saveSecret: (name: string, value: string) => Promise<boolean>;
+  removeSecret: (name: string) => Promise<void>;
+}) {
+  const n = configParsed.notifications ?? {};
+  const [status, setStatus] = useState<Record<string, NotifyStatus>>({});
+  const [testing, setTesting] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const refresh = useCallback(() => {
+    getNotificationStatus().then((d) => setStatus(d.channels)).catch(() => {});
+  }, []);
+  useEffect(() => { refresh(); }, [refresh]);
+  const save = (path: string[], v: any) =>
+    void saveConfigPatch(['notifications', ...path], v).catch((e: any) => setErr(e.message));
+  const runTest = (ch: string) => {
+    setTesting(ch); setErr(null);
+    testNotification(ch).catch((e: any) => setErr(e.message))
+      .finally(() => { setTesting(null); refresh(); });
+  };
+  const field = (ch: string, key: string, label: string, placeholder = '', type = 'text') => (
+    <ConfigField
+      label={label} help={helpFor(`notifications.${ch}.${key}`)} type={type}
+      value={n[ch]?.[key] ?? ''} placeholder={placeholder}
+      onChange={(v) => save([ch, key], type === 'number' ? Number(v) : v)}
+    />
+  );
+  return (
+    <div className="settings-section">
+      <div className="field-hint muted" style={{ marginBottom: 12 }}>
+        Finmeta sends one short message per run, never one per title. A notification that fails is
+        logged and never fails the run. Test sends use the saved settings, even with the channel off.
+      </div>
+      {err && <div className="field-msg err" style={{ marginBottom: 12 }}>{err}</div>}
+      <div className="service-card">
+        <div className="service-head">
+          <strong>When to notify</strong> <HelpIcon help={helpFor('notifications.events')} />
+        </div>
+        {NOTIFY_EVENTS.map(([key, label]) => (
+          <ConfigField
+            key={key} label={label} type="checkbox" help={helpFor(`notifications.events.${key}`)}
+            value={n.events?.[key] ?? true}
+            onChange={(v) => save(['events', key], v === 'true')}
+          />
+        ))}
+      </div>
+      {NOTIFY_CHANNELS.map((c) => {
+        const sec = secret(c.secret);
+        const st = status[c.id];
+        return (
+          <div key={c.id} className="service-card">
+            <div className="service-head">
+              <strong>{c.label}</strong> <HelpIcon help={helpFor(`notifications.${c.id}`)} />
+              <button className="btn" disabled={testing !== null} onClick={() => runTest(c.id)}>
+                {testing === c.id ? 'Sending…' : 'Send test'}
+              </button>
+              {st && (
+                <span className={`test-result ${st.ok ? 'ok' : 'err'}`}>
+                  {st.ok ? '✓ last send OK' : `✗ ${st.error}`}
+                </span>
+              )}
+            </div>
+            <ConfigField
+              label="Enabled" type="checkbox" help={helpFor(`notifications.${c.id}.enabled`)}
+              value={n[c.id]?.enabled ?? false}
+              onChange={(v) => save([c.id, 'enabled'], v === 'true')}
+            />
+            {c.id === 'ntfy' && field('ntfy', 'url', 'Topic URL', 'https://ntfy.sh/my-finmeta')}
+            {c.id === 'gotify' && field('gotify', 'url', 'Server URL', 'http://gotify:80')}
+            {c.id === 'email' && (
+              <>
+                {field('email', 'host', 'SMTP host', 'smtp.example.com')}
+                {field('email', 'port', 'Port', '587', 'number')}
+                <div className="field-row">
+                  <label className="field-label">
+                    Security <HelpIcon help={helpFor('notifications.email.security')} />
+                  </label>
+                  <select
+                    className="login-input config-input" value={n.email?.security ?? 'starttls'}
+                    onChange={(e) => save(['email', 'security'], e.target.value)}
+                  >
+                    <option value="starttls">STARTTLS (587)</option>
+                    <option value="ssl">SSL (465)</option>
+                    <option value="none">None</option>
+                  </select>
+                </div>
+                {field('email', 'username', 'Username', 'empty = no login')}
+                {field('email', 'from_addr', 'From', 'finmeta@example.com')}
+                <ConfigField
+                  label="To (comma-separated)" help={helpFor('notifications.email.to')}
+                  value={(n.email?.to ?? []).join(', ')} placeholder="me@example.com"
+                  onChange={(v) => save(['email', 'to'], v.split(',').map((s) => s.trim()).filter(Boolean))}
+                />
+              </>
+            )}
+            {sec && (
+              <SecretField
+                secret={sec}
+                onSave={(v) => saveSecret(c.secret, v)}
+                onDelete={() => removeSecret(c.secret)}
+              />
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 interface PathMappingRow { jellyfin: string; local: string; }
 
 function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHandler, visible }: {
@@ -598,8 +722,17 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
   const [newJellyfin, setNewJellyfin] = useState('');
   const [newLocal, setNewLocal] = useState('');
   const [err, setErr] = useState<string | null>(null);
+  const [detected, setDetected] = useState<PathDetectRow[] | null>(null);
+  const [detecting, setDetecting] = useState(false);
 
   const mappings: PathMappingRow[] = configParsed?.path_mappings ?? [];
+  const hasMapping = (s: PathMappingRow) =>
+    mappings.some((m) => m.jellyfin === s.jellyfin && m.local === s.local);
+  const runDetect = () => {
+    setErr(null); setDetecting(true);
+    detectPathMappings().then((d) => setDetected(d.libraries))
+      .catch((e: any) => setErr(e.message)).finally(() => setDetecting(false));
+  };
   const fallback: (string | null)[] = configParsed?.artwork_language_fallback ?? [null];
 
   const patchMappings = (rows: PathMappingRow[]) => {
@@ -621,8 +754,9 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
   };
 
   // S9d2-fix2 step 5c: a field whose value comes from an env var (e.g. the
-  // Jellyfin key via server.api_key_env) is shown locked with the env var name.
-  const jellyfinKey = secrets?.secrets['jellyfin_api_key'] ?? null;
+  // server key via server.api_key_env) is shown locked with the env var name.
+  // One stored key per server type (2.4): jellyfin_api_key / emby_api_key / silo_api_key.
+  const jellyfinKey = secrets?.secrets[`${configParsed?.server?.type ?? 'jellyfin'}_api_key`] ?? null;
   const server = serverName(configParsed);
 
   const rDryRun = resetHandler(['dry_run'], 'dry_run');
@@ -847,7 +981,52 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
             onChange={(e) => setNewLocal(e.target.value)}
           />
           <button className="btn" onClick={addMapping}>Add</button>
+          <button className="btn" onClick={runDetect} disabled={detecting}
+            title={`Find where Finmeta sees each ${server} library's files and suggest mappings`}>
+            {detecting ? 'Detecting…' : 'Detect'}
+          </button>
         </div>
+        {detected && (
+          <table className="mapping-table">
+            <thead>
+              <tr><th>Library</th><th>Result</th><th /></tr>
+            </thead>
+            <tbody>
+              {detected.length === 0 && (
+                <tr><td colSpan={3} className="muted">{server} reported no libraries.</td></tr>
+              )}
+              {detected.map((r) => (
+                <tr key={r.library}>
+                  <td>{r.library}</td>
+                  <td>
+                    {r.status === 'mapped' && 'Already mapped: Finmeta finds its files.'}
+                    {r.status === 'found' && r.suggestion && (
+                      <>
+                        <code>{r.suggestion.jellyfin}</code> → <code>{r.suggestion.local}</code>
+                        {!r.size_checked && <span className="muted"> (file size not checked)</span>}
+                      </>
+                    )}
+                    {r.status === 'not_found' && (
+                      <span className="muted">
+                        Not found under Finmeta's mounts. Mount the share into Finmeta's container, or add the mapping by hand.
+                      </span>
+                    )}
+                    {r.status === 'no_items' && <span className="muted">No movie or episode file to test with.</span>}
+                    {r.status === 'error' && <span className="muted">Could not read this library from {server}.</span>}
+                    {r.server_path && <div className="muted field-hint">{server} sees: <code>{r.server_path}</code></div>}
+                  </td>
+                  <td>
+                    {r.status === 'found' && r.suggestion && (
+                      hasMapping(r.suggestion)
+                        ? <span className="muted">Added</span>
+                        : <button className="btn" onClick={() => patchMappings([...mappings, r.suggestion!])}>Add</button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
       {jellyfinKey?.locked && (
         <div className="muted field-hint">
@@ -987,10 +1166,7 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
   };
 
   const srvName = siloPending ? 'Silo' : serverName(configParsed);
-  const secret = (name: string): SecretView | null => {
-    const sec = secrets?.secrets[name];
-    return sec ? serverSecret(sec, srvName) : null;
-  };
+  const secret = (name: string): SecretView | null => secrets?.secrets[name] ?? null;
   const helpFor = (key: string): string | undefined =>
     help?.help[key]?.long;
 
@@ -1150,7 +1326,9 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
                   <strong>{p.name === 'jellyfin' ? 'Media server' : p.label}</strong> <HelpIcon help={p.long} />
                   <TestButton service={p.name} />
                 </div>
-                {p.requires_key && p.secret && secret(p.secret) && (
+                {p.requires_key && p.secret && secret(p.secret)
+                  // Silo not saved yet: the key would land on the old type's name
+                  && !(siloPending && p.name === 'jellyfin') && (
                   <SecretField
                     secret={secret(p.secret)!}
                     onSave={(v) => saveSecret(p.secret!, v)}
@@ -1353,7 +1531,7 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
             </div>
             {secretErr && <div className="field-msg err" style={{ marginBottom: 12 }}>{secretErr}</div>}
             {!secrets && <div className="field-hint muted">Loading…</div>}
-            {secrets && Object.values(secrets.secrets).map((s) => serverSecret(s, srvName)).map((sec) => (
+            {secrets && Object.values(secrets.secrets).map((sec) => (
               <div key={sec.name} className="service-card secret-row-card">
                 <div className="service-head">
                   <strong>{sec.short}</strong> <HelpIcon help={sec.help} />
@@ -1445,6 +1623,13 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
         {tab === 'collections' && (serverCaps && !serverCaps.includes('collections')
           ? <div className="settings-section muted">Your media server does not support collections (yet).</div>
           : <CollectionsPanel />)}
+
+        {tab === 'notifications' && configParsed && (
+          <NotificationsTab
+            configParsed={configParsed} helpFor={helpFor} saveConfigPatch={saveConfigPatch}
+            secret={secret} saveSecret={saveSecret} removeSecret={removeSecret}
+          />
+        )}
 
         {tab === 'advanced' && (
           <div className="settings-section">

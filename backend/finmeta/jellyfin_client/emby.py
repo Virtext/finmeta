@@ -14,6 +14,8 @@ from .client import JellyfinClient
 
 
 class EmbyClient(JellyfinClient):
+    alert_name = "emby"
+
     def __init__(self, base_url: str, *, base_path: str | None = None, **kw: Any) -> None:
         super().__init__(base_url, base_path=base_path, **kw)
         # Emby serves its API under /emby (behind any reverse-proxy prefix).

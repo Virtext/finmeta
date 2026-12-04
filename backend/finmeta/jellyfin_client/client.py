@@ -14,6 +14,7 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import httpx
 
+
 from .types import Item, Library, MediaStream, SystemInfo, Task
 
 _AUTH_HEADER = (
@@ -83,6 +84,7 @@ def _first_item_streams(item: Dict[str, Any]) -> List[Dict[str, Any]]:
     return []
 
 class JellyfinClient:
+    alert_name = "jellyfin"
     # finmeta.media_server.MediaServer; names = rows of docs/SERVER_CAPABILITIES.md
     capabilities = frozenset({
         "item_paths", "sidecar_images", "nfo_lockdata", "image_upload", "collections",
@@ -132,14 +134,22 @@ class JellyfinClient:
         """
         return f'{_AUTH_HEADER}, Token="{token}"'
 
+    def _unreachable(self, exc: Exception) -> None:
+        from finmeta.engine import alerts  # lazy: finmeta.engine imports the clients
+        alerts.record("server_unreachable", f"server_unreachable:{self.alert_name}",
+                      "Media server not responding", type(exc).__name__, "#/settings")
+
     def _headers(self) -> dict:
         h = {"Accept": "application/json"}
         if self.token:
             h["Authorization"] = self.auth_header(self.token)
         return h
 
-    @staticmethod
-    def _raise_for(resp: httpx.Response) -> None:
+    def _raise_for(self, resp: httpx.Response) -> None:
+        if resp.status_code in (401, 403):
+            from finmeta.engine import alerts  # lazy: finmeta.engine imports the clients
+            alerts.record("key_rejected", f"key_rejected:{self.alert_name}",
+                          "Media server rejected the API key", link="#/settings")
         if resp.status_code >= 400:
             raise JellyfinError(
                 f"{resp.status_code} for {resp.request.method} "
@@ -150,8 +160,12 @@ class JellyfinClient:
     def _request(self, method: str, path: str, *,
                  params: Optional[dict] = None, json: Optional[dict] = None):
         full_path = self.base_path + path
-        resp = self._client.request(method, full_path, headers=self._headers(),
-                                    params=params, json=json)
+        try:
+            resp = self._client.request(method, full_path, headers=self._headers(),
+                                        params=params, json=json)
+        except httpx.TransportError as exc:
+            self._unreachable(exc)
+            raise
         self._raise_for(resp)
         if resp.status_code == 204 or not resp.content:
             return None

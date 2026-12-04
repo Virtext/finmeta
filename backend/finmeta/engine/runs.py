@@ -41,6 +41,17 @@ class RunFile(BaseModel):
     #: field existed -- ``undo`` then falls back to its previous
     #: unconditional behaviour for that entry, same as always.
     content_sha256: Optional[str] = None
+    #: Artwork only (2026-12-04): the FileWrite kind and the clean base it was
+    #: rendered from (plan meta lock_ref/lock_sha256), so a poster that ends up
+    #: with two overlay layers can be traced to the base that fed it.
+    kind: Optional[str] = None
+    base_ref: Optional[str] = None
+    base_sha256: Optional[str] = None
+
+
+# Every manifest entry of a pruned run dir is appended here first, so the
+# write history (and created_by_finmeta) survives keep_runs (2026-12-04).
+HISTORY_FILE = "history.jsonl"
 
 
 class Manifest(BaseModel):
@@ -114,14 +125,21 @@ def backup(run_id: str, path: Path, *, config_dir: Path = DEFAULT_CONFIG_DIR) ->
     dest = _backups_dir(run_id, config_dir) / rel
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(p, dest)
+    # On disk before the caller overwrites the original: after a power cut the
+    # backup is the only copy left (audit 2026-12-04).
+    from finmeta.api.atomic import fsync_path  # lazy: finmeta.api imports the engine
+    fsync_path(dest)
     return rel
 
 
-def record(manifest: Manifest, *, config_dir: Path = DEFAULT_CONFIG_DIR) -> Path:
-    """Persist ``manifest`` to ``config/runs/<run_id>/manifest.json``."""
+def record(manifest: Manifest, *, config_dir: Path = DEFAULT_CONFIG_DIR,
+           durable: bool = True) -> Path:
+    """Persist ``manifest`` to ``config/runs/<run_id>/manifest.json`` (atomically:
+    a torn manifest would leave undo with only the backups to go on).
+    ``durable=False`` skips the fsync (per-file rewrites; the final record is durable)."""
+    from finmeta.api.atomic import write_text_atomic  # lazy: finmeta.api imports the engine
     mp = _manifest_path(manifest.run_id, config_dir)
-    mp.parent.mkdir(parents=True, exist_ok=True)
-    mp.write_text(manifest.to_json() + "\n")
+    write_text_atomic(mp, manifest.to_json() + "\n", fsync=durable)
     return mp
 
 
@@ -185,12 +203,38 @@ def _first_touch_index(config_dir: Path) -> dict:
         names = sorted(d.name for d in runs_dir.iterdir() if d.is_dir())
     except OSError:
         return {}
-    signature = (len(names), names[-1] if names else "")
+    hist = runs_dir / HISTORY_FILE
+    try:
+        hist_size = hist.stat().st_size
+    except OSError:
+        hist_size = 0
+    signature = (len(names), names[-1] if names else "", hist_size)
     key = str(Path(config_dir).resolve())
     cached = _FIRST_TOUCH_CACHE.get(key)
     if cached is not None and cached[0] == signature:
         return cached[1]
     oldest: dict = {}
+
+    def _note(entry: dict, epoch: float) -> None:
+        path, status = entry.get("path"), entry.get("status")
+        if not path or not status:
+            return
+        norm = str(Path(path))
+        prev = oldest.get(norm)
+        if prev is None or epoch < prev[0]:
+            oldest[norm] = (epoch, status)
+
+    if hist_size:
+        try:
+            lines = hist.read_text().splitlines()
+        except OSError:
+            lines = []
+        for line in lines:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            _note(entry, run_epoch(str(entry.get("run_id", ""))))
     for name in names:
         mp = runs_dir / name / "manifest.json"
         if not mp.is_file():
@@ -202,13 +246,7 @@ def _first_touch_index(config_dir: Path) -> dict:
             continue
         epoch = run_epoch(name)
         for entry in data.get("files") or []:
-            path, status = entry.get("path"), entry.get("status")
-            if not path or not status:
-                continue
-            norm = str(Path(path))
-            prev = oldest.get(norm)
-            if prev is None or epoch < prev[0]:
-                oldest[norm] = (epoch, status)
+            _note(entry, epoch)
     index = {path: status for path, (_epoch, status) in oldest.items()}
     _FIRST_TOUCH_CACHE[key] = (signature, index)
     return index
@@ -477,12 +515,35 @@ def prune_runs_dir(config_dir: Path = DEFAULT_CONFIG_DIR, keep: int = 50) -> int
     )
     for d in run_dirs[keep:]:
         try:
+            _archive_manifest(d, runs_dir / HISTORY_FILE)
             shutil.rmtree(d)
             removed += 1
         except OSError:
             continue
 
     return removed
+
+
+def _archive_manifest(run_dir: Path, history: Path) -> None:
+    """Append a run dir's manifest entries to the history file, one JSON line each.
+
+    shortcut: history.jsonl is never trimmed; only written files are listed
+    (unchanged ones never reach a manifest), so it grows slowly. Rotate it if
+    it ever gets large.
+    """
+    mp = run_dir / "manifest.json"
+    if not mp.is_file():
+        return
+    try:
+        data = json.loads(mp.read_text())
+    except Exception:
+        logger.debug("couldn't parse %s, not archived", mp, exc_info=True)
+        return
+    lines = [json.dumps({"run_id": data.get("run_id") or run_dir.name, **e}, sort_keys=True)
+             for e in data.get("files") or [] if isinstance(e, dict)]
+    if lines:
+        with history.open("a") as fh:
+            fh.write("\n".join(lines) + "\n")
 
 
 __all__ = [

@@ -196,7 +196,28 @@ def _certification(data: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def movie_nfo(data: Dict[str, Any], tmdb_id: int, fields: Optional[List[str]] = None) -> bytes:
+def _apply_locked(root: ET.Element, field: str, locked: Dict[str, Any]) -> bool:
+    """2.4 field lock: write the user's frozen value instead of the source's.
+    Returns True when ``field`` was handled here. Year and sort title follow
+    a locked premiere date and title."""
+    key = "plot" if field == "overview" else field
+    if key == "year" and "premiered" in locked:
+        _add_element(root, "year", (locked["premiered"] or "")[:4] or None)
+        return True
+    if key == "sorttitle" and "title" in locked:
+        _add_element(root, "sorttitle", locked["title"])
+        return True
+    if key not in locked:
+        return False
+    if key == "genres":
+        _add_repeated(root, "genre", list(locked[key] or []))
+    else:
+        _add_element(root, key, locked[key])
+    return True
+
+
+def movie_nfo(data: Dict[str, Any], tmdb_id: int, fields: Optional[List[str]] = None,
+              locked: Optional[Dict[str, Any]] = None) -> bytes:
     """Generate a movie NFO from TMDb movie details.
 
     ``data`` is the TMDb ``/movie/{id}`` response dict.
@@ -211,6 +232,8 @@ def movie_nfo(data: Dict[str, Any], tmdb_id: int, fields: Optional[List[str]] = 
         fields = DEFAULT_MOVIE_FIELDS
 
     for field in fields:
+        if locked and _apply_locked(root, field, locked):
+            continue
         if field == "title":
             _add_element(root, "title", data.get("title"))
         elif field == "originaltitle":
@@ -241,7 +264,8 @@ def movie_nfo(data: Dict[str, Any], tmdb_id: int, fields: Optional[List[str]] = 
     return _serialize(root)
 
 
-def tvshow_nfo(data: Dict[str, Any], tmdb_id: int, fields: Optional[List[str]] = None) -> bytes:
+def tvshow_nfo(data: Dict[str, Any], tmdb_id: int, fields: Optional[List[str]] = None,
+               locked: Optional[Dict[str, Any]] = None) -> bytes:
     """Generate a tvshow NFO from TMDb TV details.
 
     No ``<lockdata>`` (unlike movies): Jellyfin passes a locked series' lock
@@ -257,6 +281,8 @@ def tvshow_nfo(data: Dict[str, Any], tmdb_id: int, fields: Optional[List[str]] =
         fields = DEFAULT_TV_FIELDS
 
     for field in fields:
+        if locked and _apply_locked(root, field, locked):
+            continue
         if field == "title":
             _add_element(root, "title", data.get("name"))
         elif field == "originaltitle":

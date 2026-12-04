@@ -183,3 +183,19 @@ def test_api_auth_off_allows_without_login(tmp_path, monkeypatch):
     with TestClient(app) as c:
         assert c.get("/api/config").status_code == 200
         assert c.get("/api/auth/status").json()["auth_enabled"] is False
+
+
+def test_password_change_ends_every_other_session(auth_client, auth_ctx):
+    """Audit 2026-12-04: a stolen cookie must not outlive the password."""
+    auth_client.post("/api/auth/setup", json={"password": "s3cretpw"})
+    assert auth_client.post("/api/auth/login", json={"password": "s3cretpw"}).status_code == 200
+    other = auth_ctx.sessions.create()            # another browser
+    r = auth_client.post("/api/auth/account", json={
+        "current_password": "s3cretpw", "new_username": "operator"})
+    assert r.status_code == 200
+    assert auth_ctx.sessions.valid(other)         # a username change alone keeps sessions
+    r = auth_client.post("/api/auth/account", json={
+        "current_password": "s3cretpw", "new_password": "n3wpass99"})
+    assert r.status_code == 200
+    assert not auth_ctx.sessions.valid(other)
+    assert auth_client.get("/api/config").status_code == 200   # the one that changed it stays in

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import posixpath
+import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urljoin
 
@@ -27,6 +28,10 @@ SILO_TESTED_CONTRACTS = {
     # server_version cf67b46d, 2026-12-03 -- the build docs/SERVER_CAPABILITIES.md describes
     "fb59f0762a44a0653911500434a04f740ce9668cf3c7599bc4ce25d415449444",
 }
+# Silo rate-limits /api/v2 with 429 + Retry-After; a TV apply (one file listing per
+# series) hit it on 2026-12-03. Wait it out this many times, each wait capped.
+_RATE_LIMIT_RETRIES = 5
+_RATE_LIMIT_MAX_WAIT = 30.0
 
 
 def silo_api_problem(info: Any) -> Optional[str]:
@@ -42,6 +47,7 @@ def silo_api_problem(info: Any) -> Optional[str]:
 
 
 class SiloClient(JellyfinClient):
+    alert_name = "silo"
     # Level B: collections via /api/v2/admin/collections. No playlists, item image upload or
     # unlock: the plan skips those visibly.
     capabilities = frozenset({"item_paths", "sidecar_images", "item_refresh", "collections"})
@@ -68,7 +74,7 @@ class SiloClient(JellyfinClient):
 
     def _check_api(self) -> None:
         """Refuse a Silo API major Finmeta was not built for, before the first v2 call."""
-        resp = self._v2.get("/system/info")
+        resp = self._v2_send("GET", "/system/info")
         self._raise_for(resp)
         info = resp.json()
         problem = silo_api_problem(info)
@@ -83,9 +89,28 @@ class SiloClient(JellyfinClient):
     def _v2_request(self, method: str, path: str, **kw: Any) -> Any:
         if not self._api_checked:
             self._check_api()
-        resp = self._v2.request(method, path, **kw)
+        resp = self._v2_send(method, path, **kw)
         self._raise_for(resp)
         return resp.json() if resp.content else None
+
+    def _v2_send(self, method: str, path: str, **kw: Any) -> httpx.Response:
+        """One v2 request; a 429 is retried after Retry-After (capped)."""
+        for attempt in range(_RATE_LIMIT_RETRIES + 1):
+            try:
+                resp = self._v2.request(method, path, **kw)
+            except httpx.TransportError as exc:
+                self._unreachable(exc)
+                raise
+            if resp.status_code != 429 or attempt == _RATE_LIMIT_RETRIES:
+                return resp
+            try:
+                wait = float(resp.headers.get("retry-after", ""))
+            except ValueError:
+                wait = 2.0 ** attempt  # no (or an HTTP-date) Retry-After: back off
+            wait = min(max(wait, 0.0), _RATE_LIMIT_MAX_WAIT)
+            logger.info("Silo rate limit on %s %s; retrying in %.0fs", method, path, wait)
+            time.sleep(wait)
+        return resp
 
     def _paged(self, path: str, **params: Any) -> List[Dict[str, Any]]:
         """Every entry of a cursor-paged v2 listing."""
@@ -162,6 +187,13 @@ class SiloClient(JellyfinClient):
         self._content_ids[d.get("Id", "")] = entry["content_id"]
         self._library_ids[entry["content_id"]] = list(entry.get("library_ids") or [])
         d["Path"] = self._real_path(entry)  # Silo omits Path on series entirely
+        # Silo's Jellyfin port sends no CommunityRating (poster rotation then found
+        # no rated titles); the v2 catalog's TMDb rating is what Jellyfin would show.
+        if d.get("CommunityRating") is None and entry.get("rating_tmdb") is not None:
+            try:
+                d["CommunityRating"] = float(entry["rating_tmdb"])
+            except (TypeError, ValueError):
+                pass
 
     def _request(self, method: str, path: str, *, params: Optional[dict] = None,
                  json: Optional[dict] = None):
@@ -271,7 +303,7 @@ class SiloClient(JellyfinClient):
 
     def delete_collection(self, collection_id: str) -> None:
         # The admin collections endpoint only ever deletes a collection, never media.
-        resp = self._v2.get(f"/admin/collections/{collection_id}")
+        resp = self._v2_send("GET", f"/admin/collections/{collection_id}")
         self._raise_for(resp)
         self._v2_request("DELETE", f"/admin/collections/{collection_id}",
                          headers={"If-Match": resp.headers.get("etag", "")})
@@ -281,8 +313,8 @@ class SiloClient(JellyfinClient):
                      content_type: str) -> None:
         if image_type != "Primary" or not self._is_collection(item_id):
             raise ValueError("Silo: only a collection poster can be uploaded")
-        resp = self._v2.put(f"/admin/collections/{item_id}/poster",
-                            files={"image": ("poster", data, content_type)})
+        resp = self._v2_send("PUT", f"/admin/collections/{item_id}/poster",
+                             files={"image": ("poster", data, content_type)})
         self._raise_for(resp)
 
     def get_image_bytes(self, item_id: str, image_type: str, **kw: Any):
@@ -290,7 +322,7 @@ class SiloClient(JellyfinClient):
             url = self._collections[item_id].get("poster_url")
             if not url:
                 return None
-            resp = self._v2.get(urljoin(str(self._v2.base_url), url))
+            resp = self._v2_send("GET", urljoin(str(self._v2.base_url), url))
             self._raise_for(resp)
             return resp.content, resp.headers.get("content-type", "image/jpeg")
         return super().get_image_bytes(item_id, image_type, **kw)

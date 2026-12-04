@@ -1,6 +1,7 @@
 import React from 'react';
 import { Badge, Icon, IconButton, Menu } from '../ui';
 import { setUiShell } from './uiShell';
+import { AlertBell } from './AlertBell';
 
 export interface TopbarProps {
   crumb: string;
@@ -13,9 +14,6 @@ export interface TopbarProps {
   onOpenNav: () => void;
 }
 
-// D3 (SPEC_S14_UI.md §7): still no Notifications bell -- S12e doesn't exist.
-// The search box WAS omitted for the same reason until there was something
-// real behind it -- see shell/CommandPalette.tsx.
 export function Topbar({ crumb, dryRun, activeRunLabel, theme, onToggleTheme, onLogout, onOpenSearch, onOpenNav }: TopbarProps): React.ReactElement {
   return (
     <header className="fm-topbar">
@@ -46,6 +44,7 @@ export function Topbar({ crumb, dryRun, activeRunLabel, theme, onToggleTheme, on
       {dryRun !== null && (
         <Badge tone={dryRun ? 'warn' : 'ok'}>{dryRun ? 'DRY RUN' : 'LIVE'}</Badge>
       )}
+      <AlertBell />
       <IconButton
         icon={theme === 'dark' ? 'sun' : 'moon'}
         label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}

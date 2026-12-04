@@ -15,12 +15,10 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import os
-import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from finmeta.config.models import Config, MovieLibrary, TvLibrary
 from finmeta.engine.jobs import (
@@ -65,7 +63,13 @@ class ApplyResult:
 
 # -- content fetching -------------------------------------------------------
 
-def _nfo_bytes(item: ItemPlan, cfg: Config, tmdb: TmdbClient) -> bytes:
+def _field_locks(item_id: str, config_dir=None) -> Dict[str, Any]:
+    """Same field locks plan_builder used, so the written NFO matches the planned hash."""
+    from finmeta.api.overrides import field_locks_for
+    return field_locks_for(config_dir, item_id)
+
+
+def _nfo_bytes(item: ItemPlan, cfg: Config, tmdb: TmdbClient, config_dir=None) -> bytes:
     """Re-generate NFO bytes for a 'generated' FileWrite.
 
     Must use the SAME library ``plan_builder`` resolved this item against
@@ -103,10 +107,10 @@ def _nfo_bytes(item: ItemPlan, cfg: Config, tmdb: TmdbClient) -> bytes:
     fields = (lib.metadata.fields if lib else None) or _default
     if item.media_type == "movie":
         details = tmdb.movie_details(item.tmdb_id, language=language)
-        return movie_nfo(details, item.tmdb_id, fields)
+        return movie_nfo(details, item.tmdb_id, fields, locked=_field_locks(item.item_id, config_dir))
     else:
         details = tmdb.tv_details(item.tmdb_id, language=language)
-        return tvshow_nfo(details, item.tmdb_id, fields)
+        return tvshow_nfo(details, item.tmdb_id, fields, locked=_field_locks(item.item_id, config_dir))
 
 
 def _fetch_content(
@@ -130,7 +134,7 @@ def _fetch_content(
     if cached is not None:
         return cached
     if fw.source_ref == "generated":
-        return _nfo_bytes(item, cfg, tmdb)
+        return _nfo_bytes(item, cfg, tmdb, config_dir)
     if fw.source_ref.startswith(("http://", "https://")):
         return fetch_bytes(fw.source_ref)
     p = Path(fw.source_ref)
@@ -178,20 +182,9 @@ def _write_allowed(target: Path, cfg: Config) -> bool:
 # -- atomic write -----------------------------------------------------------
 
 def _atomic_write(target: Path, content: bytes) -> None:
-    """Write ``content`` to ``target`` atomically (temp + rename, mode 0644)."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(dir=str(target.parent), prefix=".finmeta_")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(content)
-        os.chmod(tmp_path, 0o644)
-        os.rename(tmp_path, str(target))
-    except BaseException:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-        raise
+    """Write ``content`` to ``target`` atomically (temp + fsync + rename, mode 0644)."""
+    from finmeta.api.atomic import write_bytes_atomic  # lazy: finmeta.api imports the engine
+    write_bytes_atomic(target, content, 0o644)
 
 
 def _maybe_lock_artwork(fw: FileWrite, item_id: str, config_dir: Path,
@@ -631,6 +624,9 @@ def apply_plan(
                 # since plan" branch above can write verified-but-
                 # different bytes than the plan originally hashed).
                 content_sha256=actual_sha,
+                kind=fw.kind,
+                base_ref=(fw.meta or {}).get("lock_ref"),
+                base_sha256=(fw.meta or {}).get("lock_sha256"),
             ))
             # Audit 2026-11-11 "B2": persist the manifest after EVERY write,
             # not only once at the very end (step 7). A manifest written
@@ -644,7 +640,7 @@ def apply_plan(
             # on-disk manifest always a true prefix of what has actually
             # happened, so undo can recover everything completed so far no
             # matter when the run stops.
-            record(manifest, config_dir=config_dir)
+            record(manifest, config_dir=config_dir, durable=False)
             result.files_written += 1
             item_log_entries.append(
                 (_utcnow(), "info", f"wrote {status} {fw.kind} {target}"))
@@ -752,6 +748,10 @@ def apply_plan(
         swept = trash.sweep_if_due(config_dir, cfg.backup_retention_days)
         pruned_runs = prune_runs_dir(config_dir, cfg.backup.keep_runs)
         pruned_cache = prune_overlay_cache(config_dir)
+        from finmeta.api.overrides import OverrideStore
+        from finmeta.engine.overlay import prune_clean_bases
+        pruned_cache += prune_clean_bases(
+            config_dir, OverrideStore(Path(config_dir) / "overrides.db").lock_shas())
         if swept["moved_to_trash"] or swept["purged"] or pruned_runs or pruned_cache:
             log(db_path, run_id, "info",
                 f"backup trash: moved={swept['moved_to_trash']} purged={swept['purged']}"

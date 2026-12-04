@@ -11,6 +11,7 @@ import re
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import List, Optional
 
 
@@ -22,22 +23,74 @@ class SecretSpec:
     long: str
 
 
+def server_secret_name(server_type: str) -> str:
+    """Settings-store name of the media server key: one per ``server.type`` (2.4).
+
+    Before 2.4 every type shared ``jellyfin_api_key``, so saving a Jellyfin key
+    after switching type overwrote the Emby/Silo key.
+    """
+    return f"{server_type}_api_key"
+
+
+def migrate_server_secret(cfg, secrets, marker: Path) -> None:
+    """One-time 2.4 migration: copy the shared pre-2.4 ``jellyfin_api_key`` to the
+    current non-Jellyfin type's name when that name is empty. Deletes nothing.
+
+    ``marker`` records that the check ran, so a later switch to another type
+    never inherits the Jellyfin key.
+    """
+    if marker.exists():
+        return
+    name = server_secret_name(cfg.server.type)
+    old = secrets.get("jellyfin_api_key")
+    if name != "jellyfin_api_key" and old and not secrets.get(name):
+        secrets.set(name, old)
+    marker.touch()
+
+
+# Notification channel secrets (2.4). Set in Settings only (no env var).
+NOTIFY_SECRETS = [
+    SecretSpec(
+        name="ntfy_token", env_var="", short="ntfy access token",
+        long=("Optional. Access token for a protected ntfy topic (it starts with `tk_`), sent as "
+              "a Bearer token. Leave empty for an open topic."),
+    ),
+    SecretSpec(
+        name="discord_webhook_url", env_var="", short="Discord webhook URL",
+        long=("The Discord channel webhook URL (https://discord.com/api/webhooks/...). Anyone "
+              "with this URL can post to the channel, so it is stored as a secret."),
+    ),
+    SecretSpec(
+        name="gotify_token", env_var="", short="Gotify app token",
+        long="Application token from Gotify (Apps, Create application). Sent as X-Gotify-Key.",
+    ),
+    SecretSpec(
+        name="smtp_password", env_var="", short="SMTP password",
+        long=("Password for the e-mail channel's SMTP login. Many providers (Gmail, Outlook) "
+              "need an app password here, not the account password."),
+    ),
+]
+
+
 def secret_specs(cfg) -> List[SecretSpec]:
     """Known secret descriptors, resolved against the live config.
 
     The secret *name* is stable (used in secrets.yml / the API); the *env var*
-    is configurable per config (``*_api_key_env``) and takes precedence.
+    is configurable per config (``*_api_key_env``) and takes precedence. The
+    media server key is named per ``server.type`` (:func:`server_secret_name`).
     """
+    srv = cfg.server.type.capitalize()
     out = [
         SecretSpec(
-            name="jellyfin_api_key",
+            name=server_secret_name(cfg.server.type),
             env_var=cfg.server.api_key_env,
-            short="Jellyfin API key",
+            short=f"{srv} API key",
             long=(
-                "API key used to talk to the Jellyfin server. Set it via the environment "
+                f"API key used to talk to the {srv} server. Set it via the environment "
                 f"variable {cfg.server.api_key_env} (recommended) or in Settings. When the "
                 "environment variable is set it takes precedence and the Settings field is "
-                "locked. Never shown back — only a masked hint is."
+                "locked. Each server type keeps its own key. Never shown back — only a "
+                "masked hint is."
             ),
         ),
         SecretSpec(
@@ -83,6 +136,7 @@ def secret_specs(cfg) -> List[SecretSpec]:
             ),
         ),
     ]
+    out.extend(NOTIFY_SECRETS)
     out.extend(_arr_instance_specs(cfg))
     # Cover instance keys already saved in the store whose config entry does
     # not exist yet (the form saves the secret BEFORE the instance is written
@@ -169,7 +223,7 @@ def resolve_secret(config, secrets, name: str, env=None) -> Optional[str]:
 
     ``config`` is a :class:`Config` (for the per-config env-var name), ``secrets``
     is a :class:`SecretsStore` (may be ``None`` for callers that only read env),
-    and ``name`` is the stable secret name (e.g. ``jellyfin_api_key``). ``env``
+    and ``name`` is the stable secret name (e.g. ``tmdb_key``). ``env``
     is an injectable environment mapping (defaults to ``os.environ``). Returns
     ``None`` if the secret is unknown or unset. This is the ONE function every
     secret consumer uses (make_jellyfin, make_tmdb, make_sources, run_service,
@@ -188,4 +242,5 @@ def resolve_secret(config, secrets, name: str, env=None) -> Optional[str]:
     return secrets.get(name) if secrets is not None else None
 
 
-__all__ = ["SecretSpec", "secret_specs", "resolve_secret"]
+__all__ = ["SecretSpec", "secret_specs", "resolve_secret", "server_secret_name",
+           "migrate_server_secret"]

@@ -9,6 +9,7 @@ from __future__ import annotations
 import re as _re
 
 import os
+import logging
 import threading
 from collections import OrderedDict
 from pathlib import Path
@@ -16,6 +17,7 @@ from typing import Callable, Dict, List, Optional
 
 from finmeta.config.loading import ConfigError, load_config
 from finmeta.config.models import Config
+from finmeta.engine import alerts, jobs, notify
 from finmeta.engine.plan import WritePlan
 from finmeta.jellyfin_client import PathMapper
 from finmeta.media_server import MediaServer, make_media_server
@@ -25,7 +27,8 @@ from finmeta.sources.tmdb import TmdbClient
 from finmeta.api.atomic import write_text_atomic
 from finmeta.api.overrides import OverrideStore
 from finmeta.api.secrets import SecretsStore, secret_specs
-from finmeta.config.secretspec import resolve_secret as _resolve_secret
+from finmeta.config.secretspec import (
+    migrate_server_secret, resolve_secret as _resolve_secret, server_secret_name)
 from finmeta.api.auth import AuthStore, SessionManager, LoginRateLimiter
 
 DEFAULT_CONFIG_PATH = "config/config.yml"
@@ -37,6 +40,7 @@ DEFAULT_CONFIG_PATH = "config/config.yml"
 #: library. An LRU of this size comfortably covers one operator's working
 #: set (a library's worth of browsing) while bounding worst case.
 _PLAN_CACHE_MAX_ENTRIES = 64
+_log = logging.getLogger(__name__)
 
 
 class AppContext:
@@ -93,6 +97,7 @@ class AppContext:
             secrets_path,
             secret_key=os.environ.get("FINMETA_SECRET_KEY"),
         )
+        migrate_server_secret(self._cfg, self.secrets, self._config_dir / ".server-key-migrated")
         self.auth = AuthStore(self._config_dir)
         # secretspec.secret_specs consults the store for already-saved instance
         # keys whose config entry does not exist yet (S9d2-fix2 step 0a).
@@ -102,6 +107,81 @@ class AppContext:
         self.service_testers = service_testers
         self._config_error: Optional[str] = None
         self.scheduler = None
+        # 2.4 notifications: runs the webhook started (their apply is worded as
+        # "new title"), and each channel's last send result for Settings.
+        self.webhook_runs: set = set()
+        self.notify_status: Dict[str, dict] = {}
+        jobs.set_finish_listener(self._db_path, self._on_run_finished)
+        alerts.set_sink(self._db_path, self.redact)
+
+    # -- notifications (2.4) -----------------------------------------------
+    def _on_run_finished(self, run_id: str, status: str) -> None:
+        """jobs.finish_run hook: send off the run's thread, so a slow SMTP
+        server or a dead ntfy never holds up (or fails) the run."""
+        webhook = run_id in self.webhook_runs
+        self.webhook_runs.discard(run_id)
+        if status == "error":
+            self._alert_run_failed(run_id)
+        if status not in ("ok", "error") or not notify.enabled_channels(self._cfg.notifications):
+            return
+        threading.Thread(target=self._notify_run, args=(self._cfg, run_id, webhook),
+                         name=f"notify-{run_id}", daemon=True).start()
+
+    def _alert_run_failed(self, run_id: str) -> None:
+        try:
+            run = jobs.get_run(self._db_path, run_id) or {}
+            detail = f"{run.get('action') or ''} · {run.get('scope') or ''}"
+            # Count only: error lines can carry titles or media paths (operator 2026-12-04).
+            n = sum(1 for e in jobs.get_job_log(self._db_path, run_id) if e["level"] == "error")
+            if n:
+                detail += f" · {n} error{'s' if n != 1 else ''}"
+            # One row per action+scope: repeated failures merge into a ×N count (operator 2026-12-04).
+            key = f"run_failed:{run.get('action') or ''}:{run.get('scope') or ''}"
+            alerts.record("run_failed", key, "Run failed", detail, "#/activity")
+        except Exception:  # noqa: BLE001 - never break the run's finish hook
+            logging.getLogger(__name__).debug("run_failed alert skipped", exc_info=True)
+
+    def _notify_run(self, cfg: Config, run_id: str, webhook: bool) -> None:
+        item_name = None
+        run = jobs.get_run(self._db_path, run_id) or {}
+        scope = run.get("scope") or ""
+        if scope.startswith("item:"):
+            jf = None
+            try:
+                jf = self.make_jellyfin(cfg)
+                item_name = jf.get_item(scope[5:]).name
+            except Exception:  # noqa: BLE001 -- the name is cosmetic
+                item_name = None
+            finally:
+                if jf is not None:
+                    jf.close()
+        msg = notify.message_for_run(cfg, self._db_path, run_id, webhook=webhook,
+                                     item_name=item_name)
+        if msg is not None:
+            self.send_notification(cfg, msg)
+
+    def send_notification(self, cfg: Config, msg: "notify.Message",
+                          channels: Optional[List[str]] = None) -> Dict[str, Optional[str]]:
+        """Send through every enabled channel (or just ``channels``); record and
+        log each result. Never raises."""
+        ncfg = cfg.notifications
+        if channels is None:
+            results = notify.send_all(ncfg, self.resolve_secret, msg)
+        else:
+            results = {}
+            for ch in channels:
+                try:
+                    notify.send(ncfg, ch, self.resolve_secret(notify.SECRET_FOR[ch]), msg)
+                    results[ch] = None
+                except Exception as exc:  # noqa: BLE001 -- reported, never raised
+                    results[ch] = str(exc) or type(exc).__name__
+        now = jobs._utcnow()
+        for ch, err in results.items():
+            err = self.redact(err) if err else None
+            self.notify_status[ch] = {"ok": err is None, "at": now, "error": err}
+            if err:
+                _log.warning("notification via %s failed: %s", ch, err)
+        return {ch: self.notify_status[ch]["error"] for ch in results}
 
     # -- config -------------------------------------------------------------
     @property
@@ -182,6 +262,8 @@ class AppContext:
             cfg = load_config(self._config_path)
         except ConfigError as exc:
             self._config_error = str(exc)
+            alerts.record("config_error", "config_error", "Config could not be loaded",
+                          str(exc), "#/settings")
             return (False, str(exc))
         with self._cfg_lock:
             self._apply_config(cfg)
@@ -335,7 +417,8 @@ class AppContext:
     # -- client factories ---------------------------------------------------
     def make_jellyfin(self, cfg: Optional[Config] = None) -> MediaServer:
         cfg = cfg or self._cfg
-        return make_media_server(cfg.server, self.resolve_secret("jellyfin_api_key"))
+        return make_media_server(cfg.server, _resolve_secret(
+            cfg, self.secrets, server_secret_name(cfg.server.type)))
 
     def make_tmdb(self, cfg: Optional[Config] = None) -> TmdbClient:
         cfg = cfg or self._cfg

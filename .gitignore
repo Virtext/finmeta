@@ -30,6 +30,7 @@ config/overrides.db-wal
 config/overrides.db-shm
 config/secrets.yml
 config/auth.yml
+config/.server-key-migrated
 config/config.last-good.yml
 
 # user-installed logo packs (trademarks; never committed or shipped)

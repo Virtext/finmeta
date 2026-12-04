@@ -706,3 +706,31 @@ def test_trending_rank_defaults_to_normal_badge_not_band():
     band = Image.open(io.BytesIO(render_overlay_png(
         _poster(1000, 1500), _trending_doc(True), values={"trending_rank": "#3"}))).convert("RGB")
     assert _edge_columns_touched(band, base) == (True, True)
+
+
+def test_badges_stay_inside_the_centred_2_3_area_of_a_wider_poster():
+    """2026-12-04, a 1200x1600 (3:4) movie poster: badges pushed to the side
+    edges were cut off, because poster cards crop every poster to 2:3
+    ("cover"). Layout happens inside the centred 2:3 area."""
+    import io as _io
+    from PIL import Image as _Image
+    from finmeta.engine.overlay_render import _render_overlay_image, _safe_area
+    assert _safe_area(1200, 1600) == (1067, 1600)
+    assert _safe_area(1000, 1600) == (1000, 1500)
+    assert _safe_area(1000, 1500) == (1000, 1500)
+    doc = {"elements": {
+        "audio": {"enabled": True, "position": "bottom_right", "x_offset": 300, "y_offset": 300},
+        "resolution": {"enabled": True, "position": "top_left", "x_offset": -300, "y_offset": -300}}}
+    for size in ((1200, 1600), (1000, 1600), (1000, 1500)):
+        buf = _io.BytesIO()
+        _Image.new("RGB", size, (128, 128, 128)).save(buf, "JPEG")
+        layout = []
+        _render_overlay_image(buf.getvalue(), doc, values={"audio": "AAC", "resolution": "4K"},
+                              layout=layout)
+        sw, sh = _safe_area(*size)
+        ox, oy = (size[0] - sw) // 2, (size[1] - sh) // 2
+        boxes = {b["key"]: b for b in layout}
+        assert set(boxes) >= {"audio", "resolution"}
+        for b in boxes.values():
+            assert ox <= b["x"] and b["x"] + b["w"] <= ox + sw, (size, b)
+            assert oy <= b["y"] and b["y"] + b["h"] <= oy + sh, (size, b)

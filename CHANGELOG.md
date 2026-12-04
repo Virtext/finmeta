@@ -4,7 +4,38 @@ What changed in each Finmeta release, written for the people running it.
 Each version also has a page under [Releases](https://github.com/Virtext/finmeta/releases),
 built from this file, and a matching Docker image: `ghcr.io/virtext/finmeta:<version>`.
 
+## [2.4.0] - 2026-12-04
+
+> An in-app alert bell, a What's new page, notifications, metadata locks, an Explain panel, a Rebuild posters repair, and fixes for doubled overlays, poster language, rotation and per-server API keys.
+
+### New
+- **Alert bell.** A bell in the top bar collects four kinds of alert in the app itself: a failed run, an API key a server rejected, a media server that did not respond, and a config error. Alerts stay until you read them. Nothing is sent to ntfy, Discord, Gotify or e-mail for these.
+- **What's new.** A What's new tab in the sidebar shows the release notes for the latest versions, with a dot until you have opened it for the running version.
+- **Notifications.** Settings › Notifications sends a short message to ntfy, Discord, Gotify or e-mail when a run fails, an apply wrote files, the webhook processed a new title, or a health scan found new issues. One message per run, never one per title. Each channel has a Send test button; tokens and the SMTP password are stored as secrets.
+- **Metadata locks.** In an item's preview, lock title, original title, genres, overview, premiere date or age rating. A locked field keeps the value shown when you locked it: Finmeta's NFO writes that value instead of TMDb's. Only Finmeta's own NFO is affected; Jellyfin's own item lock is never changed. Artwork already has its own lock.
+- **Explain this title.** The item preview has an "Explain this title" section: how the title was matched to TMDb, whether Finmeta writes its NFO, why each image won (best rated of N, rotation, locked or picked by hand, with source, language and size), which source gave each rating, and which overlay elements were drawn with which detected values. It reads the same plan the next apply uses.
+- **Detect path mappings.** Settings › General › path_mappings › Detect looks for one file per server library under Finmeta's own mounts and suggests the mapping. Nothing is saved until you press Add.
+- **Rebuild posters.** Profiles has a Rebuild posters button per library. It redraws every overlay from the clean poster Finmeta stored, without downloading again, and keeps your locked picks.
+
+### Improved
+- A poster that already has the right overlay is not drawn again.
+- The item preview's "no poster" box points to Settings › General › path_mappings › Detect, the usual cause.
+- Run history keeps a record of every file Finmeta wrote, also after old runs are cleaned up by `keep_runs`.
+- Changing the password signs out every other session.
+- Rebuild posters queues behind a running job instead of failing.
+- Backups and written files are flushed to disk before an original is replaced.
+
+### Fixed
+- **Overlay drawn twice.** A poster could get every badge twice when Finmeta used its own overlaid poster as the base. Finmeta now marks every poster it renders and never draws on a marked one. Use Rebuild posters to repair posters that already have two layers.
+- **Badges cut off on posters that are not 2:3.** Jellyfin and Finmeta crop posters to 2:3 in the grid, which hid badges near the side edges of a 3:4 poster. Badges are now placed inside the centred 2:3 area.
+- **Silo: "429" during TV applies.** Silo limits how fast its API may be called. Finmeta now waits and retries instead of failing the run.
+- **Poster rotation did nothing on Silo.** Silo does not send a community rating to Finmeta, so rotation found no rated titles. Finmeta now takes the TMDb rating from Silo's own catalog.
+- **Posters in a language you did not ask for.** "Best rated" picked the TMDb poster with the highest vote in any language, so many titles got a Russian or Chinese poster. It now picks the best-voted poster in the title's own language or your configured language, then textless, and only then any other language. "Rotation among the top N" draws only from wanted-language and textless posters. Posters already applied keep their lock: use ↻ Re-pick on the poster row in the item preview to choose again.
+- **Each server type keeps its own API key.** Jellyfin, Emby and Silo shared one stored key, so saving a key after switching type overwrote the other server's key. On first start, a key saved for Emby or Silo under the old shared name is copied to its own name; nothing is deleted.
+
 ## [2.3.0] - 2026-12-03
+
+> Emby and Silo support, a setup guide, clearer help texts and a fix for MDBList lists that matched nothing.
 
 Finmeta now works with Emby and Silo as well as Jellyfin. This release also adds a setup guide and clearer help texts, and fixes MDBList lists that matched nothing.
 

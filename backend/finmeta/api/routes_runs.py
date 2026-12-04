@@ -76,6 +76,48 @@ def poster_rotation_run(library: str, ctx: AppContext = Depends(get_ctx)) -> dic
     return poster_rotation_job(ctx, library)
 
 
+@router.post("/libraries/{library}/posters/rebuild")
+def rebuild_posters(library: str, ctx: AppContext = Depends(get_ctx)) -> dict:
+    """Repair for posters with two overlay layers (2026-12-04): drop the
+    library's poster/season-poster locks that point at a local file, and start
+    one library apply.
+
+    Such a lock can name an already-overlaid base, which then gets badges on
+    top of badges on every run. Without it the apply re-resolves the candidate
+    from its source (an unlocked remote candidate is always the base, see
+    engine.overlay.overlay_file_write). Kept: a lock on a source URL, and one
+    whose base is stored under config/cache/bases -- both clean, so that poster
+    keeps its image and is re-rendered from the local copy without a download.
+    """
+    lib_cfg = ctx.config.libraries.get(library)
+    if lib_cfg is None:
+        raise HTTPException(status_code=404, detail=f"unknown library {library!r}")
+    if not lib_cfg.enabled:
+        raise HTTPException(status_code=409, detail="enable the library first")
+    if ctx.config.dry_run:
+        raise HTTPException(status_code=409, detail="dry_run is true: nothing would be rewritten")
+    jf = ctx.make_jellyfin(ctx.config)
+    try:
+        jf_lib = jf.get_library(library)
+        if jf_lib is None:
+            raise HTTPException(status_code=404, detail=f"library {library!r} not on the media server")
+        types = ["Movie"] if lib_cfg.type == "movies" else ["Series"]
+        ids = [it.id for it in jf.iter_items(parent_id=jf_lib.item_id, recursive=True,
+                                              include_item_types=types, fields=None)]
+    finally:
+        close = getattr(jf, "close", None)
+        if close:
+            close()
+    from finmeta.engine.overlay import stored_base_shas
+    unlocked = ctx.overrides.clear_poster_locks(ids, stored_base_shas(ctx.config_dir))
+    ctx.invalidate_plans()
+    run_id, err = submit_run(ctx, "apply", library=library)
+    if err:  # a run is active: queue behind it, like a scheduled run
+        ctx.queue_library_run("apply", library)
+        return {"job_id": None, "unlocked": unlocked, "queued": True}
+    return {"job_id": run_id, "unlocked": unlocked, "queued": False}
+
+
 @router.get("/logs/export", response_class=PlainTextResponse)
 def export_logs(ctx: AppContext = Depends(get_ctx)) -> PlainTextResponse:
     """Download the most recent runs' logs as one redacted text file.

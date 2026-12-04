@@ -110,6 +110,25 @@ def test_silo_replaces_synthetic_paths_and_refreshes_via_v2():
     client.close()
 
 
+@respx.mock
+def test_silo_fills_community_rating_from_the_catalog():
+    """Silo's Jellyfin port sends no CommunityRating, so poster rotation found no
+    rated titles; the v2 catalog's rating_tmdb fills it (2026-12-03)."""
+    client = _silo()
+    _silo_info()
+    respx.get("http://jf/Items").mock(return_value=httpx.Response(200, json={"Items": [
+        {"Id": "m1", "Type": "Movie", "ProviderIds": {"Tmdb": "105"}},
+        {"Id": "m2", "Type": "Movie", "ProviderIds": {"Tmdb": "106"}},
+        {"Id": "m3", "Type": "Movie", "ProviderIds": {"Tmdb": "107"}, "CommunityRating": 6.1}],
+        "TotalRecordCount": 3}))
+    respx.get("http://web/api/v2/admin/catalog/items").mock(return_value=httpx.Response(200, json={
+        "items": [{"type": "movie", "content_id": f"movie-tmdb-{t}", "tmdb_id": t, "rating_tmdb": r}
+                  for t, r in (("105", 7.84), ("106", None), ("107", "8.0"))],
+        "page": {"has_more": False}}))
+    assert [i.community_rating for i in client.get_items()] == [7.8, None, 6.1]
+    client.close()
+
+
 def test_plan_skips_what_the_server_cannot_do():
     acts = [ApiAction(action="create", kind="collection", name="C", add_ids=["1"]),
             ApiAction(action="create", kind="playlist", name="P", add_ids=["1"])]
@@ -238,4 +257,37 @@ def test_silo_unknown_contract_digest_is_only_logged(caplog):
         client.get_collections()
     assert info.call_count == 1  # checked once per client
     assert "not tested" in caplog.text
+    client.close()
+
+
+@respx.mock
+def test_silo_v2_waits_out_a_429_and_retries(monkeypatch):
+    """Silo rate-limits v2 (one file listing per series): a TV apply failed on
+    "429 for GET /api/v2/admin/items/.../files" (2026-12-03). Honour Retry-After."""
+    from finmeta.jellyfin_client import silo
+    slept = []
+    monkeypatch.setattr(silo.time, "sleep", slept.append)
+    client = _silo()
+    _silo_info()
+    route = respx.get("http://web/api/v2/admin/collections").mock(side_effect=[
+        httpx.Response(429, headers={"Retry-After": "3"}, json={"status": 429}),
+        httpx.Response(429, json={"status": 429}),
+        httpx.Response(200, json={"items": []})])
+    assert client.get_collections() == []
+    assert route.call_count == 3
+    assert slept[0] == 3 and len(slept) == 2
+    client.close()
+
+
+@respx.mock
+def test_silo_v2_gives_up_after_repeated_429(monkeypatch):
+    from finmeta.jellyfin_client import silo
+    from finmeta.jellyfin_client.client import JellyfinError
+    monkeypatch.setattr(silo.time, "sleep", lambda s: None)
+    client = _silo()
+    _silo_info()
+    respx.get("http://web/api/v2/admin/collections").mock(
+        return_value=httpx.Response(429, headers={"Retry-After": "9999"}, json={"status": 429}))
+    with pytest.raises(JellyfinError, match="429"):
+        client.get_collections()
     client.close()

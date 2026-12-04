@@ -18,6 +18,7 @@ import hashlib
 from typing import List, Optional
 
 from finmeta.sources.candidate import Candidate
+from finmeta.sources.ranking import _lang_rank
 
 PRESETS = ("best_rated", "random_top_n")
 
@@ -54,15 +55,24 @@ def select_candidate(
     item_id: str = "",
     kind: str = "",
     reshuffle_count: int = 0,
+    prefs: Optional[List[Optional[str]]] = None,
 ) -> Optional[Candidate]:
     """Pick the winning candidate from a ranked (best-first) list.
 
     ``ranked`` must already be ordered best-first per the language/
     resolution ranking; this only re-orders by rating (best_rated) or picks
     deterministically among the top N (random_top_n).
+
+    ``prefs`` (the language preference list the ranking used) keeps both
+    presets inside the wanted languages: best_rated picks the highest vote
+    within the best language tier only, random_top_n draws from preferred
+    and textless images only. Without it a higher-voted poster in any other
+    language won (operator saw Russian and Chinese posters, 2026-12-03).
     """
     if not ranked:
         return None
+    if prefs:
+        ranked = _language_pool(ranked, prefs, best_tier_only=preset != "random_top_n")
     if preset == "random_top_n":
         n = max(1, min(int(top_n), len(ranked)))
         pool = ranked[:n]
@@ -70,6 +80,18 @@ def select_candidate(
     # default / best_rated: highest rating, tiebreak vote_count, then the
     # existing ranking order (stable sort keeps equal ratings in place).
     return max(ranked, key=rating_of)
+
+
+def _language_pool(ranked: List[Candidate], prefs: List[Optional[str]], *,
+                   best_tier_only: bool) -> List[Candidate]:
+    """The candidates selection may pick from. Falls back to the whole list
+    when no image is in a listed language or textless."""
+    tiers = [_lang_rank(c.lang, prefs) for c in ranked]
+    if best_tier_only:
+        best = min(tiers)
+        return [c for c, t in zip(ranked, tiers, strict=True) if t == best]
+    wanted = [c for c, t in zip(ranked, tiers, strict=True) if t < len(prefs) or c.lang is None]
+    return wanted or ranked
 
 
 def effective_selection(global_sel: Optional[dict], lib_sel: Optional[dict]) -> dict:

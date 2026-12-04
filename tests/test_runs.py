@@ -261,3 +261,26 @@ class TestUndoContentCheck:
         assert res.restored == [str(poster)]
         assert res.skipped == []
         assert poster.read_bytes() == original
+
+
+def test_backup_and_atomic_write_are_fsynced(cfg_dir, media, monkeypatch):
+    """Audit 2026-12-04: the backup is the only copy of the original once the
+    target is replaced, so both must be on disk, not just in the page cache."""
+    from finmeta.api import atomic
+    from finmeta.engine.executor import _atomic_write
+    synced = []
+    real = atomic.os.fsync
+    monkeypatch.setattr(atomic.os, "fsync", lambda fd: (synced.append(fd), real(fd)))
+    target = media / "poster.jpg"
+    target.write_bytes(b"original")
+    rel = backup("run-1-aaaaaa", target, config_dir=cfg_dir)
+    assert rel and len(synced) == 2               # the copy and its directory
+    _atomic_write(target, b"new")
+    assert len(synced) == 3
+    assert target.read_bytes() == b"new"
+
+
+def test_record_leaves_no_temp_file(cfg_dir):
+    mp = record(Manifest(run_id="run-1-aaaaaa"), config_dir=cfg_dir)
+    assert load_manifest("run-1-aaaaaa", config_dir=cfg_dir).run_id == "run-1-aaaaaa"
+    assert [p.name for p in mp.parent.iterdir()] == ["manifest.json"]

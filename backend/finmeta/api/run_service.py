@@ -425,6 +425,8 @@ def _worker(context: AppContext, run_id: str, action: str,
             new_run_id, err = submit_run(context, "apply", item_id=next_item)
             if new_run_id is None:
                 context.queue_webhook_item(next_item)
+            else:
+                context.webhook_runs.add(new_run_id)
         else:
             # Nothing from the webhook -- take the next library a multi-library
             # schedule left queued (state.AppContext.queue_library_run). Webhook

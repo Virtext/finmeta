@@ -158,8 +158,11 @@ class SessionManager:
 
     def _prune(self) -> None:
         now = time.time()
-        for t in [t for t, ts in self._sessions.items() if now - ts > SESSION_TTL]:
-            del self._sessions[t]
+        # Snapshot first: the auth middleware (event loop) and the login route
+        # (worker thread) touch this dict at the same time.
+        for t, ts in list(self._sessions.items()):
+            if now - ts > SESSION_TTL:
+                self._sessions.pop(t, None)
 
     def create(self) -> str:
         self._prune()
@@ -175,6 +178,12 @@ class SessionManager:
 
     def destroy(self, token: str) -> None:
         self._sessions.pop(token, None)
+
+    def destroy_all(self, except_token: Optional[str] = None) -> None:
+        """End every session but ``except_token`` (after a password change)."""
+        for t in list(self._sessions):
+            if t != except_token:
+                self._sessions.pop(t, None)
 
 
 class LoginRateLimiter:

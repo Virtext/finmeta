@@ -6,6 +6,7 @@ generation, and the diff to produce a complete WritePlan.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import threading
 import time
@@ -34,7 +35,7 @@ from finmeta.engine.plan import (
 )
 from finmeta.engine.badges import overlay_values, format_rating_value
 from finmeta.engine.format_rules import detect_all, streams_to_dicts
-from finmeta.engine.overlay import overlay_file_write
+from finmeta.engine.overlay import OverlaidBaseError, overlay_file_write, read_clean_base
 from finmeta.engine.style_presets import ELEMENT_KEYS
 from finmeta.engine.resolution import collect_candidates
 from finmeta.engine.artwork_selection import (
@@ -286,22 +287,6 @@ def _overlay_poster(
     too. ``None`` (the default) renders exactly as before: no rating badges.
     """
     try:
-        poster_bytes = _candidate_bytes(cand.ref, allowed_roots=allowed_roots)
-    except Exception as exc:
-        logger.warning("overlay poster read failed for %s: %s", item.name, exc)
-        return None
-    if not poster_bytes:
-        logger.warning("empty poster bytes for overlay on %s; skipping overlay", item.name)
-        return None
-    lock_sha = _lock_sha256(item.id, "poster", config_dir)
-    if (lock_sha and not is_override and cand.ref.startswith("http")
-            and not _locked_bytes_ok(item.id, "poster", poster_bytes, lock_sha, config_dir)):
-        backup = find_original_backup(target, config_dir=config_dir)
-        if backup is None or hashlib.sha256(backup.read_bytes()).hexdigest() != lock_sha:
-            logger.warning("poster source for %s is not the locked image (starts with %r); "
-                           "leaving the poster as it is this time", item.name, poster_bytes[:12])
-            return None
-    try:
         if streams is None:
             streams = _fetch_item_streams(item, jf, media_type)
     except Exception as exc:
@@ -329,22 +314,102 @@ def _overlay_poster(
     _item_path = getattr(item, "path", None)
     filename = Path(_item_path).stem if _item_path else ""
 
+    render_inputs = {"style_doc": style_doc, "values": values, "k9m": k9m,
+                     "packs_profile": packs_profile, "logo_packs": logo_packs,
+                     "status_key": status_key, "filename": filename, "vote": vote,
+                     "assets_root": assets_root}
+
     def _render(poster: bytes) -> bytes:
         return render_overlay_jpeg(
             poster, style_doc, values=values, config_dir=config_dir,
             assets_root=assets_root, logo_pack=logo_packs, status_key=status_key,
             packs_profile=packs_profile, k9m=k9m, filename=filename,
             rating_value=float(vote) if vote is not None else None,
+            mark=_render_mark(hashlib.sha256(poster).hexdigest(), render_inputs),
         )
 
-    fw = overlay_file_write(
-        target_path=fw_target, candidate_bytes=poster_bytes, candidate_ref=cand.ref,
-        render_fn=_render, config_dir=config_dir, is_override=is_override,
-        clean_sha256=lock_sha,
-    )
+    lock_sha = _lock_sha256(item.id, "poster", config_dir)
+    if lock_sha and not is_override:
+        fw = _already_rendered(target, cand.ref, lock_sha, _render_mark(lock_sha, render_inputs),
+                               config_dir)
+        if fw is not None:  # the file on disk already is this exact render: no fetch, no render
+            return _with_overlay_meta(fw, item_fc, overlay_names, values, k9m)
+
+    # The locked clean base, kept locally since its first download: no fetch.
+    stored = None if is_override else read_clean_base(lock_sha, config_dir=config_dir)
+    try:
+        poster_bytes = stored or _candidate_bytes(cand.ref, allowed_roots=allowed_roots)
+    except Exception as exc:
+        logger.warning("overlay poster read failed for %s: %s", item.name, exc)
+        return None
+    if not poster_bytes:
+        logger.warning("empty poster bytes for overlay on %s; skipping overlay", item.name)
+        return None
+    if (stored is None and lock_sha and not is_override and cand.ref.startswith("http")
+            and not _locked_bytes_ok(item.id, "poster", poster_bytes, lock_sha, config_dir)):
+        backup = find_original_backup(target, config_dir=config_dir)
+        if backup is None or hashlib.sha256(backup.read_bytes()).hexdigest() != lock_sha:
+            logger.warning("poster source for %s is not the locked image (starts with %r); "
+                           "leaving the poster as it is this time", item.name, poster_bytes[:12])
+            return None
+    try:
+        fw = overlay_file_write(
+            target_path=fw_target, candidate_bytes=poster_bytes, candidate_ref=cand.ref,
+            render_fn=_render, config_dir=config_dir, is_override=is_override,
+            clean_sha256=lock_sha,
+        )
+    except OverlaidBaseError as exc:
+        logger.warning("poster for %s left as it is: %s", item.name, exc)
+        return None
+    return _with_overlay_meta(fw, item_fc, overlay_names, values, k9m)
+
+
+def _with_overlay_meta(fw: FileWrite, item_fc, overlay_names, values, k9m) -> FileWrite:
     if item_fc:
         fw.meta["format_counts"] = item_fc
+    # 2.4 "explain this title": which overlay elements were asked for and the
+    # values they were drawn with (what the format rules detected).
+    fw.meta["overlay"] = {
+        "elements": list(overlay_names),
+        "values": {k: str(v) for k, v in values.items() if v not in (None, "")},
+        "detected": {k: str(v) for k, v in k9m.items() if v},
+    }
     return fw
+
+
+# Bump when the renderer draws differently for the same inputs (new pack images,
+# layout changes): every poster's render key changes and it is drawn again.
+# shortcut: pack/logo image files are not hashed into the key; editing one in
+# place needs this bump (or a Rebuild) to reach posters already on disk.
+RENDER_VERSION = 2  # 2: layout inside the centred 2:3 area
+
+
+def _render_mark(base_sha: str, inputs: Dict[str, Any]) -> bytes:
+    """``OVERLAY_MARK:<key>``: the key hashes the clean base and every render input."""
+    from finmeta.engine.overlay import OVERLAY_MARK
+    blob = json.dumps({"v": RENDER_VERSION, "base": base_sha, **inputs}, sort_keys=True, default=str)
+    return OVERLAY_MARK + b":" + hashlib.sha256(blob.encode()).hexdigest().encode()
+
+
+def _already_rendered(target: Path, ref: str, lock_sha: str, mark: bytes,
+                      config_dir) -> Optional[FileWrite]:
+    """A FileWrite for the poster on disk when it carries exactly ``mark``.
+
+    Same render inputs and same clean base give the same image, so the plan
+    reuses the file (status unchanged) instead of fetching the base and drawing
+    it again (operator request 2026-12-04)."""
+    from finmeta.engine.overlay import overlay_mark, read_overlay_cache, _write_overlay_cache
+    if overlay_mark(Path(target)) != mark:
+        return None
+    try:
+        data = Path(target).read_bytes()
+    except OSError:
+        return None
+    digest = hashlib.sha256(data).hexdigest()
+    if config_dir is not None and read_overlay_cache(digest, config_dir=config_dir) is None:
+        _write_overlay_cache(digest, data, config_dir=Path(config_dir))  # the executor reads it from here
+    return FileWrite(target_path=str(target), kind="poster", source_ref=ref, content_sha256=digest,
+                     meta={"lock_ref": ref, "lock_sha256": lock_sha})
 
 
 # -- ratings ----------------------------------------------------------------
@@ -600,7 +665,8 @@ def _build_movie_plan(
     # NFO
     if write_nfo and details is not None:
         try:
-            nfo_bytes = movie_nfo(details, match.tmdb_id, fields)
+            nfo_bytes = movie_nfo(details, match.tmdb_id, fields,
+                                  locked=_field_locks(item.id, config_dir))
             files.append(FileWrite(
                 target_path=str(base / "movie.nfo"),
                 kind="metadata",
@@ -629,13 +695,16 @@ def _build_movie_plan(
     kinds_to_resolve = [k for k in artwork_kinds if k not in locked]
     art_lang, art_fallback = (_artwork_langs(tmdb, "movie", match.tmdb_id, details, language, lang_fallback)
                               if kinds_to_resolve else (language, lang_fallback))
+    why: Dict[str, dict] = {}  # 2.4 "explain this title": why each image won
     resolved = _select_artwork(
         sources, cfg.sources.precedence, "movie", match.tmdb_id,
         kinds_to_resolve, language=art_lang, lang_fallback=art_fallback,
-        warnings=warnings, item_id=item.id, sel=sel, config_dir=config_dir,
+        warnings=warnings, item_id=item.id, sel=sel, config_dir=config_dir, why=why,
     )
     resolved.update(locked)
     overridden_kinds = _apply_candidate_overrides(resolved, item.id, artwork_kinds, config_dir)
+    why.update({k: {"reason": "locked"} for k in locked})
+    why.update({k: {"reason": "override"} for k in overridden_kinds})
     overlay_poster = bool(overlay_names) and not _overlay_skipped(item.id, config_dir)
     hashes = _start_hashes(resolved, {"poster"} if overlay_poster else set(),
                            set(locked) - overridden_kinds, item.id, config_dir, allowed_roots)
@@ -662,6 +731,7 @@ def _build_movie_plan(
             if fw is not None:
                 if kind in overridden_kinds:
                     fw.meta["overridden"] = True
+                fw.meta["why"] = _why(cand, why.get(kind))
                 files.append(fw)
             continue
         try:
@@ -670,6 +740,7 @@ def _build_movie_plan(
             logger.warning("content hash failed for %s (%s): %s", item.name, kind, exc)
             continue
         meta: Dict[str, Any] = {"overridden": True} if kind in overridden_kinds else {}
+        meta["why"] = _why(cand, why.get(kind))
         if kind in ("poster", "backdrop", "logo", "landscape"):
             meta["lock_ref"] = cand.ref
             meta["lock_sha256"] = sha
@@ -746,7 +817,8 @@ def _build_tvshow_plan(
     # NFO
     if write_nfo and details is not None:
         try:
-            nfo_bytes = tvshow_nfo(details, match.tmdb_id, fields)
+            nfo_bytes = tvshow_nfo(details, match.tmdb_id, fields,
+                                   locked=_field_locks(item.id, config_dir))
             files.append(FileWrite(
                 target_path=str(base / "tvshow.nfo"),
                 kind="metadata",
@@ -777,13 +849,16 @@ def _build_tvshow_plan(
     kinds_to_resolve = [k for k in artwork_kinds if k not in locked]
     art_lang, art_fallback = (_artwork_langs(tmdb, "tv", match.tmdb_id, details, language, lang_fallback)
                               if kinds_to_resolve else (language, lang_fallback))
+    why: Dict[str, dict] = {}  # 2.4 "explain this title": why each image won
     resolved = _select_artwork(
         sources, cfg.sources.precedence, "tv", match.tmdb_id,
         kinds_to_resolve, language=art_lang, lang_fallback=art_fallback,
-        warnings=warnings, item_id=item.id, sel=sel, config_dir=config_dir,
+        warnings=warnings, item_id=item.id, sel=sel, config_dir=config_dir, why=why,
     )
     resolved.update(locked)
     overridden_kinds = _apply_candidate_overrides(resolved, item.id, artwork_kinds, config_dir)
+    why.update({k: {"reason": "locked"} for k in locked})
+    why.update({k: {"reason": "override"} for k in overridden_kinds})
     overlay_poster = bool(overlay_names) and not _overlay_skipped(item.id, config_dir)
     hashes = _start_hashes(resolved, {"poster"} if overlay_poster else set(),
                            set(locked) - overridden_kinds, item.id, config_dir, allowed_roots)
@@ -811,6 +886,7 @@ def _build_tvshow_plan(
             if fw is not None:
                 if kind in overridden_kinds:
                     fw.meta["overridden"] = True
+                fw.meta["why"] = _why(cand, why.get(kind))
                 files.append(fw)
             continue
         try:
@@ -819,6 +895,7 @@ def _build_tvshow_plan(
             logger.warning("content hash failed for %s (%s): %s", item.name, kind, exc)
             continue
         meta: Dict[str, Any] = {"overridden": True} if kind in overridden_kinds else {}
+        meta["why"] = _why(cand, why.get(kind))
         if kind in ("poster", "backdrop", "logo", "landscape"):
             meta["lock_ref"] = cand.ref
             meta["lock_sha256"] = sha
@@ -1119,9 +1196,10 @@ def _artwork_langs(tmdb, media_type, tmdb_id, details, language, lang_fallback):
 def _select_artwork(sources, precedence, media_type, tmdb_id, kinds, *,
                     language=None, lang_fallback=None, warnings=None,
                     item_id: str = "", sel: Optional[dict] = None,
-                    config_dir=None) -> Dict[str, Any]:
+                    config_dir=None, why: Optional[Dict[str, dict]] = None) -> Dict[str, Any]:
     """S9d4a: gather all ranked candidates per kind and pick one via the
-    configured preset (best_rated default; random_top_n deterministic)."""
+    configured preset (best_rated default; random_top_n deterministic).
+    ``why`` (2.4) receives, per kind, the preset and the winner's rank."""
     from finmeta.api.overrides import OverrideStore  # noqa: F401  (counter may be absent)
     sel = sel or {"preset": "best_rated", "top_n": 3}
     by_kind = collect_candidates(
@@ -1137,9 +1215,23 @@ def _select_artwork(sources, precedence, media_type, tmdb_id, kinds, *,
             ranked, preset=sel["preset"], top_n=sel["top_n"],
             item_id=item_id, kind=kind,
             reshuffle_count=reshuffles.get(kind, 0),
+            prefs=[language, *(lang_fallback or [])] if language else list(lang_fallback or []) or None,
         )
         if cand is not None:
             out[kind] = cand
+            if why is not None:
+                why[kind] = {"reason": sel["preset"], "rank": ranked.index(cand) + 1,
+                             "of": len(ranked), "reshuffles": reshuffles.get(kind, 0)}
+                if sel["preset"] == "random_top_n":
+                    why[kind]["top_n"] = sel["top_n"]
+    return out
+
+
+def _why(cand: Any, reason: Optional[dict]) -> Dict[str, Any]:
+    """2.4 "explain this title": the winning candidate plus why it won (plan meta)."""
+    out: Dict[str, Any] = {"source": cand.source, "lang": cand.lang,
+                           "width": cand.width, "height": cand.height, "score": cand.score}
+    out.update(reason or {})
     return out
 
 
@@ -1250,6 +1342,12 @@ def _locked_candidates(item_id: str, kinds: List[str], config_dir=None) -> Dict[
         logger.debug("_locked_candidates: overrides.db read failed for item %s, "
                      "proceeding without locks", item_id, exc_info=True)
     return out
+
+
+def _field_locks(item_id: str, config_dir=None) -> Dict[str, Any]:
+    """2.4 metadata field locks (lazy import: engine must not import api at load)."""
+    from finmeta.api.overrides import field_locks_for
+    return field_locks_for(config_dir, item_id)
 
 
 def _lock_sha256(item_id: str, kind: str, config_dir=None) -> Optional[str]:

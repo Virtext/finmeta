@@ -109,6 +109,18 @@ export const skipItemKind = (id: string, kind: string) =>
 export const unskipItemKind = (id: string, kind: string) =>
   j<SkipKindsResp>(`/api/items/${enc(id)}/skip-kinds/${enc(kind)}`, { method: 'DELETE' });
 
+// 2.4 metadata field locks (Finmeta-side only; the server's own locks are never touched).
+export type FieldValue = string | string[] | null;
+export interface FieldLocksResp {
+  item_id: string; fields?: string[];
+  current?: Record<string, FieldValue>; locked: Record<string, FieldValue>;
+}
+export const getFieldLocks = (id: string) => j<FieldLocksResp>(`/api/items/${enc(id)}/field-locks`);
+export const lockField = (id: string, field: string) =>
+  j<FieldLocksResp>(`/api/items/${enc(id)}/field-locks/${enc(field)}`, { method: 'PUT' });
+export const unlockField = (id: string, field: string) =>
+  j<FieldLocksResp>(`/api/items/${enc(id)}/field-locks/${enc(field)}`, { method: 'DELETE' });
+
 export const startRun = (action: string, item?: string, library?: string) =>
   j<RunResp>('/api/runs', {
     method: 'POST',
@@ -129,6 +141,9 @@ export interface PosterRotationRunResp {
   run_id?: string | null;
   queued?: string[];
 }
+// Repair for posters with two overlay layers: clears the library's poster locks, starts one apply.
+export const rebuildPosters = (library: string) =>
+  j<{ job_id: string | null; unlocked: number; queued: boolean }>(`/api/libraries/${enc(library)}/posters/rebuild`, { method: 'POST' });
 export const runPosterRotationNow = (library: string) =>
   j<PosterRotationRunResp>(`/api/libraries/${enc(library)}/poster-rotation/run`, { method: 'POST' });
 
@@ -441,6 +456,26 @@ export const deleteSecret = (name: string) =>
 export const testService = (name: string) =>
   j<ServiceTestResult>(`/api/services/${enc(name)}/test`, { method: 'POST' });
 
+/** 2.4: one sample file per server library, looked up under Finmeta's mounts. Saves nothing. */
+export interface PathDetectRow {
+  library: string;
+  server_path: string | null;
+  status: 'mapped' | 'found' | 'not_found' | 'no_items' | 'error';
+  suggestion: { jellyfin: string; local: string } | null;
+  size_checked: boolean;
+}
+export const detectPathMappings = () =>
+  j<{ libraries: PathDetectRow[] }>('/api/path-mappings/detect', { method: 'POST' });
+
+/** 2.4 notifications: each channel's last send result since start, and a test send. */
+export interface NotifyStatus { ok: boolean; at: string; error: string | null; }
+export const getNotificationStatus = () =>
+  j<{ channels: Record<string, NotifyStatus> }>('/api/notifications/status');
+export const testNotification = (channel: string) =>
+  j<{ ok: boolean; error: string | null }>('/api/notifications/test', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ channel }),
+  });
+
 /** S15 D1: side-by-side comparison of a duplicate group's files (read-only). */
 export type DuplicateCompare = {
   files: { item_id: string; item_name: string; path: string | null; exists: boolean;
@@ -719,3 +754,18 @@ export const setJfCollectionPoster = (id: string, file: File) =>
     { method: 'PUT', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file });
 export const setJfCollectionManaged = (id: string, managed: boolean) =>
   j<{ ok: boolean }>(`/api/collections/${enc(id)}/managed`, jsonBody('PUT', { managed }));
+
+export interface Alert {
+  id: number; kind: string; title: string; detail: string; link: string | null;
+  first_at: string; last_at: string; count: number; read: boolean;
+}
+export interface WhatsNewVersion {
+  version: string; date: string; summary: string; sections: Record<string, string[]>;
+}
+export const getAlerts = () => j<{ unread: number; items: Alert[] }>('/api/alerts');
+export const markAlertsRead = (ids?: number[]) =>
+  j<{ marked: number }>('/api/alerts/read', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids: ids ?? null }),
+  });
+export const getWhatsNew = () => j<{ current: string; versions: WhatsNewVersion[] }>('/api/whats-new');

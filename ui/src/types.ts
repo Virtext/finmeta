@@ -8,8 +8,17 @@ export interface FileWrite {
   source_ref: string;
   content_sha256: string;
   status: FileStatus;
-  /** `season`: set on a hand-picked season poster. */
-  meta?: { season?: number };
+  /** `season`: set on a hand-picked season poster. `why`/`overlay` (2.4): why the image won, what the overlay drew. */
+  meta?: { season?: number; why?: ArtworkWhy; overlay?: OverlayFacts };
+}
+
+/** 2.4 "explain this title": recorded by the plan builder for each image it picked. */
+export interface ArtworkWhy {
+  source: string; lang: string | null; width: number | null; height: number | null; score: number;
+  reason: string; rank?: number; of?: number; reshuffles?: number; top_n?: number;
+}
+export interface OverlayFacts {
+  elements: string[]; values: Record<string, string>; detected: Record<string, string>;
 }
 
 export interface SeasonView {
@@ -138,6 +147,9 @@ export interface PlanResp {
     files: FileWrite[];
     /** S9g1/K7a: computed TV show status from Sonarr, e.g. "new_season_soon" (TV shows only). */
     tv_status?: string | null;
+    library?: string | null;
+    ratings?: Record<string, number | null>;
+    rating_sources?: Record<string, string | null>;
   };
 }
 

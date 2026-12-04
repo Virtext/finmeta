@@ -24,7 +24,7 @@ def top_rated_item_ids(
     # rotation runs in the background. iter_items() pages it the same way.
     items = list(jf.iter_items(
         parent_id=jf_lib.item_id, recursive=True, include_item_types=list(item_types),
-        fields="CommunityRating",
+        fields="CommunityRating,ProviderIds",  # Silo fills the rating from its catalog by TMDb id
     ))
     rated = [it for it in items if it.community_rating is not None]
     rated.sort(key=lambda it: it.community_rating, reverse=True)

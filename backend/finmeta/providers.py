@@ -17,6 +17,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+from finmeta.config.secretspec import server_secret_name
+
 # ---------------------------------------------------------------------------
 # Capabilities
 # ---------------------------------------------------------------------------
@@ -226,7 +228,7 @@ _JELLYFIN_DEF = dict(
         "source has no value. This is a local service (it uses the Jellyfin "
         "server connection and API key), shown in the Local services tab."
     ),
-    secret="jellyfin_api_key",
+    secret="jellyfin_api_key",  # per server.type at build time (server_secret_name)
     env_var=None,  # env var name comes from cfg.server.api_key_env
     get_key_url=None,
 )
@@ -351,7 +353,7 @@ def _silo_api_error(ctx, server, key: str) -> Optional[str]:
 def _test_jellyfin(ctx) -> Dict[str, Any]:
     from finmeta.jellyfin_client import JellyfinClient
     from finmeta.jellyfin_client.client import normalize_base_path
-    key = ctx.resolve_secret("jellyfin_api_key")
+    key = ctx.resolve_secret(server_secret_name(ctx.config.server.type))
     server = ctx.config.server
     if not key:
         return {"ok": False, "latency_ms": None, "version": None,
@@ -527,7 +529,7 @@ def build_providers(ctx) -> List[Provider]:
             rate_limit=d["rate_limit"],
             short=d["short"],
             long=d["long"],
-            secret=d["secret"],
+            secret=server_secret_name(cfg.server.type) if name == "jellyfin" else d["secret"],
             env_var=env_var,
             get_key_url=d["get_key_url"],
             enabled=enabled,

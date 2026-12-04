@@ -274,6 +274,59 @@ def unskip_kind(item_id: str, kind: str,
             "skipped": ctx.overrides.skipped_kinds(item_id)}
 
 
+# 2.4 metadata field locks. Finmeta-side only: the frozen value goes into
+# Finmeta's own NFO; Jellyfin's LockData/LockedFields are never touched.
+FIELD_LOCK_FIELDS = ("title", "originaltitle", "genres", "plot", "premiered", "mpaa")
+
+
+def _current_fields(item) -> dict:
+    """What the media server shows now, per lockable NFO field."""
+    return {"title": item.name or None, "originaltitle": item.original_title or None,
+            "genres": list(item.genres) or None, "plot": item.overview or None,
+            "premiered": (item.premiere_date or "")[:10] or None,
+            "mpaa": item.official_rating or None}
+
+
+def _field_lock_state(item_id: str, ctx: AppContext) -> dict:
+    jf = ctx.make_jellyfin(ctx.config)
+    try:
+        item = jf.get_item(item_id)
+    except Exception as exc:  # noqa: BLE001 -- server unreachable, unknown id, ...
+        raise HTTPException(status_code=502, detail=ctx.redact(str(exc))) from None
+    finally:
+        jf.close()
+    return {"item_id": item_id, "fields": list(FIELD_LOCK_FIELDS),
+            "current": _current_fields(item), "locked": ctx.overrides.field_locks(item_id)}
+
+
+@router.get("/items/{item_id}/field-locks")
+def get_field_locks(item_id: str, ctx: AppContext = Depends(get_ctx)) -> dict:
+    return _field_lock_state(item_id, ctx)
+
+
+@router.put("/items/{item_id}/field-locks/{field}")
+def lock_field(item_id: str, field: str, ctx: AppContext = Depends(get_ctx)) -> dict:
+    """Freeze the field at the value the server shows now; Finmeta's NFO keeps
+    writing that value instead of the source's until unlocked."""
+    if field not in FIELD_LOCK_FIELDS:
+        raise HTTPException(status_code=404, detail=f"unknown field {field!r}")
+    state = _field_lock_state(item_id, ctx)
+    value = state["current"][field]
+    if value is None:
+        raise HTTPException(status_code=409, detail=f"{field} is empty on the server; nothing to keep")
+    ctx.overrides.set_field_lock(item_id, field, value)
+    ctx.invalidate_plans()
+    state["locked"] = ctx.overrides.field_locks(item_id)
+    return state
+
+
+@router.delete("/items/{item_id}/field-locks/{field}")
+def unlock_field(item_id: str, field: str, ctx: AppContext = Depends(get_ctx)) -> dict:
+    ctx.overrides.clear_field_lock(item_id, field)
+    ctx.invalidate_plans()
+    return {"item_id": item_id, "locked": ctx.overrides.field_locks(item_id)}
+
+
 class ReshuffleRequest(BaseModel):
     kinds: list[str]
 

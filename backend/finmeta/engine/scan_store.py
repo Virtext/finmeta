@@ -257,6 +257,33 @@ def scan_counts(db_path: Path, scan_id: str) -> Dict[str, Dict[str, int]]:
     return out
 
 
+def new_finding_counts(db_path: Path, scan_id: str) -> Dict[str, int]:
+    """Per severity: findings of ``scan_id`` that the previous scan of the same
+    library scope did not have (same item + check), minus ignored ones (2.4
+    notifications). With no previous scan every finding is new."""
+    init_scan_db(db_path)
+    with _conn(db_path) as conn:
+        cur = conn.execute("SELECT library, rowid FROM scans WHERE scan_id = ?",
+                           (scan_id,)).fetchone()
+        if cur is None:
+            return {}
+        prev = conn.execute(
+            "SELECT scan_id FROM scans WHERE library IS ? AND rowid < ?"
+            " AND finished_at IS NOT NULL ORDER BY rowid DESC LIMIT 1",
+            (cur["library"], cur["rowid"]),
+        ).fetchone()
+        rows = conn.execute(
+            "SELECT f.severity, COUNT(*) n FROM scan_findings f WHERE f.scan_id = ?"
+            " AND NOT EXISTS (SELECT 1 FROM scan_findings p WHERE p.scan_id = ?"
+            "   AND p.item_id IS f.item_id AND p.check_code = f.check_code)"
+            " AND NOT EXISTS (SELECT 1 FROM scan_ignores i WHERE i.item_id = f.item_id"
+            "   AND i.check_code = f.check_code)"
+            " GROUP BY f.severity",
+            (scan_id, prev["scan_id"] if prev else ""),
+        ).fetchall()
+    return {r["severity"]: r["n"] for r in rows}
+
+
 def list_findings(
     db_path: Path, scan_id: str, *,
     library: Optional[str] = None,

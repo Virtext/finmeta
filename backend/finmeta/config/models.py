@@ -1156,6 +1156,129 @@ class ScanConfig(_Strict):
         "See ScanChecks."})
 
 
+class NotificationEvents(_Strict):
+    """Which run outcomes send a notification (2.4). One message per run, never per item."""
+
+    run_failed: bool = Field(
+        default=True,
+        description="Notify when a run (apply, scan, collections, scheduled job) fails.",
+        json_schema_extra={"help": "Sends one message when any run ends with an error: a manual "
+        "or scheduled apply, a health scan, a collections sync. The message names the run, its "
+        "scope and the last error from its log. Refused runs (for example while `dry_run` is on) "
+        "are not failures and send nothing."})
+    apply_changes: bool = Field(
+        default=True,
+        description="Notify when an apply wrote files.",
+        json_schema_extra={"help": "Sends one message when a library or whole-server apply "
+        "finishes and wrote at least one file, with the number of files written. An apply that "
+        "changed nothing sends nothing. Applies started by the server's webhook use "
+        "`webhook_items` instead."})
+    webhook_items: bool = Field(
+        default=True,
+        description="Notify when the server's webhook led to a new title being processed.",
+        json_schema_extra={"help": "Sends one message per new title that the server's webhook "
+        "handed to Finmeta, once its apply wrote files. A season import is one title, not one "
+        "message per episode: the webhook is debounced before the apply runs."})
+    scan_new_findings: bool = Field(
+        default=True,
+        description="Notify when a health scan finds issues the previous scan did not have.",
+        json_schema_extra={"help": "Sends one message per health scan that found new issues "
+        "compared with the previous scan of the same scope, counted by severity. Issues that were "
+        "already there, or that you ignored, are not counted again, so a nightly scan only "
+        "speaks up when something changed."})
+
+
+class NtfyChannel(_Strict):
+    enabled: bool = Field(
+        default=False, description="Send notifications to ntfy.",
+        json_schema_extra={"help": "Posts each notification to an ntfy topic. Set the topic URL "
+        "below; for a protected topic, also set the ntfy access token under Secrets."})
+    url: str = Field(
+        default="", description="Full ntfy topic URL, e.g. https://ntfy.sh/my-finmeta.",
+        json_schema_extra={"help": "The topic URL including the server, e.g. "
+        "`https://ntfy.sh/my-finmeta` or `http://ntfy.lan/finmeta`. On the public ntfy.sh "
+        "server anyone who knows the topic name can read it, so pick a hard-to-guess name or use "
+        "an access token. Must be http:// or https://."})
+
+
+class DiscordChannel(_Strict):
+    enabled: bool = Field(
+        default=False, description="Send notifications to a Discord channel.",
+        json_schema_extra={"help": "Posts each notification to a Discord channel through a "
+        "webhook. Create one in Discord (channel settings, Integrations, Webhooks) and save its "
+        "URL as the Discord webhook URL under Secrets: the URL itself is the password."})
+
+
+class GotifyChannel(_Strict):
+    enabled: bool = Field(
+        default=False, description="Send notifications to Gotify.",
+        json_schema_extra={"help": "Posts each notification to a Gotify server. Set the server "
+        "URL below and the application token (created in Gotify under Apps) under Secrets."})
+    url: str = Field(
+        default="", description="Gotify server URL, e.g. http://gotify:80.",
+        json_schema_extra={"help": "The base URL of your Gotify server, without `/message`, e.g. "
+        "`http://gotify:80` or `https://gotify.example.com`. Must be http:// or https://."})
+
+
+class EmailChannel(_Strict):
+    enabled: bool = Field(
+        default=False, description="Send notifications by e-mail (SMTP).",
+        json_schema_extra={"help": "Sends each notification as an e-mail through your SMTP "
+        "server. Fill in the server, sender and recipients below; the SMTP password goes under "
+        "Secrets."})
+    host: str = Field(
+        default="", description="SMTP server host name.",
+        json_schema_extra={"help": "Host name of the SMTP server, e.g. `smtp.gmail.com` or "
+        "`mail.example.com`."})
+    port: int = Field(
+        default=587, ge=1, le=65535, description="SMTP server port.",
+        json_schema_extra={"help": "Usually 587 with STARTTLS, 465 with SSL, or 25 without "
+        "encryption."})
+    security: Literal["starttls", "ssl", "none"] = Field(
+        default="starttls", description="Connection encryption: starttls, ssl or none.",
+        json_schema_extra={"help": "`starttls` upgrades a plain connection (port 587), `ssl` "
+        "encrypts from the start (port 465), `none` sends unencrypted, only sensible on a "
+        "trusted local network."})
+    username: str = Field(
+        default="", description="SMTP login user name (empty = no login).",
+        json_schema_extra={"help": "The account to log in with. Leave empty for a relay that "
+        "accepts mail without login. The password is the SMTP password under Secrets."})
+    from_addr: str = Field(
+        default="", description="Sender address, e.g. finmeta@example.com.",
+        json_schema_extra={"help": "The From address. Many providers require it to match the "
+        "login account."})
+    to: List[str] = Field(
+        default_factory=list, description="Recipient addresses.",
+        json_schema_extra={"help": "One or more addresses that receive the notifications."})
+
+
+class NotificationsConfig(_Strict):
+    """Outbound notifications (2.4): ntfy, Discord, Gotify, e-mail.
+
+    Tokens, the Discord webhook URL and the SMTP password are secrets in the
+    Settings store, never in this file. A notification that fails is logged and
+    never fails the run that triggered it.
+    """
+
+    events: NotificationEvents = Field(
+        default_factory=NotificationEvents,
+        description="Which run outcomes send a notification.",
+        json_schema_extra={"help": "Choose what is worth a message. Every event sends at most "
+        "one message per run. See NotificationEvents."})
+    ntfy: NtfyChannel = Field(
+        default_factory=NtfyChannel, description="ntfy channel.",
+        json_schema_extra={"help": "Push notifications through ntfy (ntfy.sh or self-hosted)."})
+    discord: DiscordChannel = Field(
+        default_factory=DiscordChannel, description="Discord channel.",
+        json_schema_extra={"help": "Messages in a Discord channel through a channel webhook."})
+    gotify: GotifyChannel = Field(
+        default_factory=GotifyChannel, description="Gotify channel.",
+        json_schema_extra={"help": "Push notifications through a self-hosted Gotify server."})
+    email: EmailChannel = Field(
+        default_factory=EmailChannel, description="E-mail channel (SMTP).",
+        json_schema_extra={"help": "Notifications by e-mail through an SMTP server."})
+
+
 class Schedule(_Strict):
     cron: str = Field(
         description="Cron expression for when the schedule runs.",
@@ -1355,6 +1478,13 @@ class Config(_Strict):
         description="Playlists to create in Jellyfin.",
         json_schema_extra={"help": "Playlists Finmeta creates and keeps in sync in Jellyfin. Each "
         "picks items from a library by an optional filter, up to a limit, in a chosen sort order."})
+    notifications: NotificationsConfig = Field(
+        default_factory=NotificationsConfig,
+        description="Outbound notifications: ntfy, Discord, Gotify, e-mail (2.4).",
+        json_schema_extra={"help": "Where Finmeta sends a short message when a run fails, an "
+        "apply wrote files, the webhook processed a new title, or a health scan found new issues. "
+        "Each channel is switched on separately; its token or password lives under Secrets. A "
+        "failed notification never fails the run. See NotificationsConfig."})
     backup: BackupConfig = Field(
         default_factory=BackupConfig,
         description="Backup bundle settings (SPEC_S11).",

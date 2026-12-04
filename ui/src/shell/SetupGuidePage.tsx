@@ -85,7 +85,8 @@ function PathMappings({ type }: { type: ServerType }): React.ReactElement {
         {' '}{code(`${type === 'silo' ? '/mnt/media' : '/media'} → /data/media`)}. A file whose path has
         no mapping is skipped, never guessed. Settings warns when a local path does not exist.
       </p>
-      <p>Set them in <Go to="/settings">Settings</Go> › General › path_mappings.</p>
+      <p>Set them in <Go to="/settings">Settings</Go> › General › path_mappings. <b>Detect</b> there
+        looks for one file per library under Finmeta's mounts and suggests the mapping for you to add.</p>
     </>
   );
 }

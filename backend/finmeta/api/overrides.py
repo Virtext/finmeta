@@ -26,6 +26,7 @@ _EXPORT_TABLES = {
     "reshuffle_counts": ("item_id", "kind"),
     "skip_kinds": ("item_id", "kind"),
     "artwork_locks": ("item_id", "kind"),
+    "field_locks": ("item_id", "field"),
 }
 
 _FILENAME_FOR_KIND = {
@@ -113,6 +114,18 @@ class OverrideStore:
                     sha256    TEXT NOT NULL,
                     locked_at REAL NOT NULL,
                     PRIMARY KEY (item_id, kind)
+                )"""
+            )
+            # 2.4 metadata field locks: the value Finmeta writes for this NFO field
+            # instead of the source's (JSON). Finmeta-side only: never Jellyfin's
+            # LockData/LockedFields (a whole-item lock broke new episodes, 2026-11-21).
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS field_locks (
+                    item_id   TEXT NOT NULL,
+                    field     TEXT NOT NULL,
+                    value     TEXT NOT NULL,
+                    locked_at REAL NOT NULL,
+                    PRIMARY KEY (item_id, field)
                 )"""
             )
             # A locked image's download that did not match its lock: kept on
@@ -231,6 +244,53 @@ class OverrideStore:
         with self._conn() as conn:
             cur = conn.execute(
                 "DELETE FROM artwork_locks WHERE item_id=? AND kind=?", (item_id, kind))
+        return cur.rowcount > 0
+
+    def clear_poster_locks(self, item_ids: Sequence[str], keep_shas: Sequence[str] = ()) -> int:
+        """Drop the poster and season-poster locks of ``item_ids`` that point at a
+        local file; returns how many. Kept: a lock on a source URL (always a clean
+        base) and one whose base is in ``keep_shas`` (a stored clean copy), so the
+        poster stays the same and nothing is downloaded or looked up again."""
+        keep = set(keep_shas)
+        n = 0
+        with self._conn() as conn:
+            for item_id in item_ids:
+                rows = conn.execute(
+                    "SELECT kind, sha256 FROM artwork_locks WHERE item_id=? AND "
+                    "(kind='poster' OR kind LIKE 'season_poster%') "
+                    "AND ref NOT LIKE 'http://%' AND ref NOT LIKE 'https://%'", (item_id,)).fetchall()
+                for kind, sha in rows:
+                    if sha not in keep:
+                        n += conn.execute("DELETE FROM artwork_locks WHERE item_id=? AND kind=?",
+                                          (item_id, kind)).rowcount
+        return n
+
+    def lock_shas(self) -> set:
+        """SHA-256 of every artwork lock's clean base (stored bases to keep)."""
+        with self._conn() as conn:
+            return {r[0] for r in conn.execute("SELECT sha256 FROM artwork_locks")}
+
+    # -- metadata field locks (2.4) -------------------------------------------
+    def set_field_lock(self, item_id: str, field: str, value: Any) -> None:
+        import json
+        import time
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO field_locks (item_id, field, value, locked_at)"
+                " VALUES (?,?,?,?)", (item_id, field, json.dumps(value), time.time()))
+
+    def field_locks(self, item_id: str) -> Dict[str, Any]:
+        """``{field: frozen value}`` for one item."""
+        import json
+        with self._conn() as conn:
+            rows = conn.execute("SELECT field, value FROM field_locks WHERE item_id=?",
+                                (item_id,)).fetchall()
+        return {r["field"]: json.loads(r["value"]) for r in rows}
+
+    def clear_field_lock(self, item_id: str, field: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM field_locks WHERE item_id=? AND field=?",
+                               (item_id, field))
         return cur.rowcount > 0
 
     def get_mismatch(self, item_id: str, kind: str) -> Optional[Tuple[str, float]]:
@@ -426,4 +486,14 @@ def apply_skips(plan: WritePlan, skipped_by_item: Dict[str, List[str]]) -> Write
     return plan
 
 
-__all__ = ["OverrideStore", "apply_overrides", "apply_skips", "_content_sha256"]
+__all__ = ["OverrideStore", "apply_overrides", "apply_skips", "_content_sha256", "field_locks_for"]
+
+
+def field_locks_for(config_dir: Optional[Path], item_id: str) -> Dict[str, Any]:
+    """Metadata field locks for one item, read by plan_builder AND executor so
+    the planned NFO hash and the written NFO agree. Errors are NOT swallowed:
+    an NFO built without a lock would silently overwrite the user's value."""
+    db = Path(config_dir) / "overrides.db" if config_dir is not None else None
+    if db is None or not db.is_file():
+        return {}
+    return OverrideStore(db).field_locks(item_id)

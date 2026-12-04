@@ -122,6 +122,50 @@ def delete_secret(name: str, ctx: AppContext = Depends(get_ctx)) -> dict:
     return {"ok": True, **secret_status(ctx.secrets, s)}
 
 
+@router.post("/path-mappings/detect")
+def detect_path_mappings(ctx: AppContext = Depends(get_ctx)) -> dict:
+    """Suggest path_mappings from one sample file per server library (2.4).
+
+    Read-only: it stats files under Finmeta's own mounts and saves nothing;
+    the UI adds a suggestion only when the user confirms it."""
+    from finmeta.engine import path_detect
+    cfg = ctx.config
+    exclude = [str(ctx.config_dir)]  # never search secrets.yml / auth.yml's dir
+    jf = ctx.make_jellyfin(cfg)
+    try:
+        rows = path_detect.detect(
+            jf, ctx.make_mapper(cfg), exclude=exclude,
+            mounts=path_detect.finmeta_mounts(exclude=exclude))
+    except Exception as exc:  # noqa: BLE001 -- server unreachable, bad key, ...
+        raise HTTPException(status_code=502, detail=ctx.redact(str(exc))) from None
+    finally:
+        jf.close()
+    return {"libraries": rows}
+
+
+class NotifyTestIn(BaseModel):
+    channel: str
+
+
+@router.get("/notifications/status")
+def notifications_status(ctx: AppContext = Depends(get_ctx)) -> dict:
+    """Each channel's last send result since start (2.4); not persisted."""
+    return {"channels": ctx.notify_status}
+
+
+@router.post("/notifications/test")
+def notifications_test(body: NotifyTestIn, ctx: AppContext = Depends(get_ctx)) -> dict:
+    """Send a test message through one channel with the SAVED settings, even
+    when the channel is still switched off, so it can be tried first."""
+    from finmeta.engine import notify
+    if body.channel not in notify.CHANNELS:
+        raise HTTPException(status_code=404, detail=f"unknown channel {body.channel!r}")
+    msg = notify.Message("Finmeta: test notification",
+                         "If you can read this, Finmeta can reach you here.")
+    err = ctx.send_notification(ctx.config, msg, channels=[body.channel])[body.channel]
+    return {"ok": err is None, "error": err}
+
+
 # ---------------------------------------------------------------------------
 # service test
 # ---------------------------------------------------------------------------

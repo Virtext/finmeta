@@ -123,6 +123,8 @@ def update_account(body: AccountIn, request: Request,
         ctx.auth.set_username(new_username)
     if body.new_password is not None:
         ctx.auth.update_password(body.new_password)
+        # A stolen cookie must not outlive the password (audit 2026-12-04).
+        ctx.sessions.destroy_all(except_token=request.cookies.get(COOKIE_NAME))
     return {"ok": True, "username": ctx.auth.username}
 
 

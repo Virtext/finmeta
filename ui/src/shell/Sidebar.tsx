@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Icon, IconName } from '../ui';
 import { navigate } from './router';
-import { getLatestScan } from '../api';
+import { getLatestScan, getWhatsNew } from '../api';
+import { SEEN_EVENT, readSeen } from './WhatsNewPage';
 import { useServerCaps } from '../serverCaps';
 import { GROUP_LABELS, GROUP_ORDER } from '../components/HealthPage';
 
@@ -25,6 +26,7 @@ const NAV: NavItem[] = [
   { id: 'health', label: 'Health', icon: 'health', path: '/health' },
   { id: 'settings', label: 'Settings', icon: 'settings', path: '/settings' },
   { id: 'setup', label: 'Setup guide', icon: 'check', path: '/setup' },
+  { id: 'whats-new', label: "What's new", icon: 'clock', path: '/whats-new' },
 ];
 
 export interface SidebarProps {
@@ -61,9 +63,22 @@ function HealthSubnav({ activePath }: { activePath: string }): React.ReactElemen
   );
 }
 
+function useWhatsNew(): { current: string; summary: string; dot: boolean } | null {
+  const [info, setInfo] = useState<{ current: string; summary: string } | null>(null);
+  const [seen, setSeen] = useState<string | null>(readSeen);
+  useEffect(() => {
+    getWhatsNew().then((r) => setInfo({ current: r.current, summary: (r.versions[0]?.summary ?? '').replace(/\*\*|`/g, '') })).catch(() => {});
+    const onSeen = () => setSeen(readSeen());
+    window.addEventListener(SEEN_EVENT, onSeen);
+    return () => window.removeEventListener(SEEN_EVENT, onSeen);
+  }, []);
+  return info && { ...info, dot: info.current !== seen };
+}
+
 export function Sidebar({ activePath, mobileOpen, onMobileClose }: SidebarProps): React.ReactElement {
   const activeTop = '/' + activePath.split('/')[1];
   const caps = useServerCaps();
+  const wn = useWhatsNew();
   const nav = NAV.filter((item) => item.id !== 'collections' || !caps || caps.includes('collections'));
   return (
     <>
@@ -86,7 +101,13 @@ export function Sidebar({ activePath, mobileOpen, onMobileClose }: SidebarProps)
                 onClick={() => navigate(item.path)}
               >
                 <Icon name={item.icon} size={16} className="fm-navitem__icon" />
-                {item.label}
+                {item.id === 'whats-new' && wn ? (
+                  <span className="fm-navitem__stack">
+                    <span>{item.label} <span className="fm-navitem__ver">v{wn.current}</span></span>
+                    {wn.summary && <span className="fm-navitem__sub">{wn.summary}</span>}
+                  </span>
+                ) : item.label}
+                {item.id === 'whats-new' && wn?.dot && <span className="fm-navitem__dot" role="img" aria-label="New" />}
                 {item.id === 'health' && <span className="fm-navitem__caret">{activeTop === '/health' ? '▾' : '▸'}</span>}
               </button>
               {item.id === 'health' && activeTop === '/health' && <HealthSubnav activePath={activePath} />}

@@ -6,7 +6,7 @@
 // S9d4c: packs + Kometa import moved to the Overlays tab (OverlaysEditor.tsx)
 // so they sit next to the profile they apply to instead of a separate tab.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getJellyfinLibraries, getConfig, putConfig, runPosterRotationNow, startRun, getJob } from '../api';
+import { getJellyfinLibraries, getConfig, putConfig, runPosterRotationNow, rebuildPosters, startRun, getJob } from '../api';
 import type { JfLibrary } from '../api';
 import * as YAML from 'js-yaml';
 import { downloadProfile, pickFile, profileMatchesLibrary, readProfileFile } from '../profileFile';
@@ -271,6 +271,32 @@ export default function ProfilesPanel({ onSaved, onEditInOverlays }: Props) {
     }
   }
 
+  // Repair (2026-12-04): posters showing every badge twice. Clears the
+  // library's poster locks server-side and starts one apply.
+  async function rebuildLibraryPosters(libName: string) {
+    if (!window.confirm(`Rebuild all posters in “${libName}” and apply now? ` +
+        `Use this when posters show badges twice. Every poster is re-rendered from a clean base ` +
+        `with the current overlay profile, using the stored clean copy where there is one. ` +
+        `Posters that only have a local file as base get a fresh pick from their source, ` +
+        `which may be a different image.`)) return;
+    const key = `REBUILD:${libName}`;
+    setRemoveBusy(key);
+    setRemoveErr((p) => ({ ...p, [key]: null }));
+    try {
+      const r = await rebuildPosters(libName);
+      if (!r.job_id) {
+        setRemoveBusy(null);
+        window.alert(`Another run is active. The rebuild of “${libName}” is queued and starts when it finishes.`);
+        return;
+      }
+      pollRemoveJob(`RUN:${libName}`, r.job_id);
+      setRemoveBusy(`RUN:${libName}`);
+    } catch (e: any) {
+      setRemoveErr((p) => ({ ...p, [key]: e?.message ?? 'rebuild failed' }));
+      setRemoveBusy(null);
+    }
+  }
+
   // Mirrors the topbar's "Apply all libraries" / CollectionsPanel's "Apply
   // (all libraries)" full-scope run -- startRun('apply') with no library arg.
   async function removeOverlaysAll() {
@@ -502,11 +528,16 @@ export default function ProfilesPanel({ onSaved, onEditInOverlays }: Props) {
                           onClick={() => void runOverlays(l.name)}>
                     {removeBusy === `RUN:${l.name}` ? 'Running…' : 'Run now'}
                   </button>
+                  <button className="btn" disabled={!l.configured || !l.enabled || busy || removeBusy !== null}
+                          title={l.enabled ? 'Posters show badges twice? Re-fetch every poster from its source and re-render it with the current overlay profile' : 'Enable the library first'}
+                          onClick={() => void rebuildLibraryPosters(l.name)}>
+                    {removeBusy === `REBUILD:${l.name}` ? 'Starting…' : 'Rebuild posters'}
+                  </button>
                   <button className="btn danger" disabled={!l.configured || busy || removeBusy !== null}
                           onClick={() => void removeOverlays(l.name)}>
                     {removeBusy === l.name ? 'Removing…' : 'Remove overlays'}
                   </button>
-                  {(removeErr[l.name] || removeErr[`RUN:${l.name}`]) && <div className="field-msg err">{removeErr[l.name] || removeErr[`RUN:${l.name}`]}</div>}
+                  {(removeErr[l.name] || removeErr[`RUN:${l.name}`] || removeErr[`REBUILD:${l.name}`]) && <div className="field-msg err">{removeErr[l.name] || removeErr[`RUN:${l.name}`] || removeErr[`REBUILD:${l.name}`]}</div>}
                 </td>
               </tr>
             );

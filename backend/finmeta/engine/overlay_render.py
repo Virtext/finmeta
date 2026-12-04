@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from PIL import Image, ImageDraw, ImageFont
 
+from finmeta.engine.overlay import OVERLAY_MARK
 from finmeta.engine.style_presets import ELEMENT_KEYS, OverlayStyleDoc
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,16 @@ _BAND_SIDE_PAD = 16  # reference-width px of breathing room on each side of band
 # the first real implementation, applied uniformly to every pixel field (not
 # just imported-pack offsets) so native Finmeta elements scale too.
 _REFERENCE_WIDTH = 1000.0
+
+
+def _safe_area(w: int, h: int) -> Tuple[int, int]:
+    """Size of the centred 2:3 part of a ``w`` x ``h`` poster (what a 2:3
+    "cover" card shows). A 2:3 poster is its own safe area."""
+    if w * 3 > h * 2:
+        return max(round(h * 2 / 3), 1), h
+    if w * 3 < h * 2:
+        return w, max(round(w * 3 / 2), 1)
+    return w, h
 
 
 def _poster_scale(pw: int) -> float:
@@ -513,7 +524,13 @@ def _render_overlay_image(poster_bytes: bytes, style_doc_json: Mapping,
     """
     doc = OverlayStyleDoc(**(dict(style_doc_json or {})))
     base = Image.open(io.BytesIO(poster_bytes)).convert("RGBA")
-    pw, ph = base.size
+    full_w, full_h = base.size
+    # Lay out inside the centred 2:3 area (2026-12-04): Jellyfin's and Finmeta's
+    # poster cards crop every poster to 2:3 ("cover"), so on a 3:4 poster a
+    # badge flush with the full image's side edge was cut off. pw/ph below are
+    # that area; ox/oy put it back on the full image when drawing.
+    pw, ph = _safe_area(full_w, full_h)
+    ox, oy = (full_w - pw) // 2, (full_h - ph) // 2
     work = base.copy()
 
     fonts: Dict[int, object] = {}
@@ -596,7 +613,7 @@ def _render_overlay_image(poster_bytes: bytes, style_doc_json: Mapping,
     for (p, fnt, x, y, w, h, dx, dy), fy in zip(homes, final_y, strict=True):
         is_drawn = p.el_key in drawn
         if is_drawn:
-            _draw_badge(work, p, fnt, w, h, x, fy)
+            _draw_badge(work, p, fnt, w, h, x + ox, fy + oy)
         if layout is not None:
             # push_*: home minus where the offset alone put it (natural px);
             # the Studio folds it into the offset so what you see is saved.
@@ -604,8 +621,8 @@ def _render_overlay_image(poster_bytes: bytes, style_doc_json: Mapping,
             # handles there so they are the same for every item and with
             # "Simulate all badges" on or off. ghost: enabled but not drawn
             # (no data for this item), reported so it gets a real handle too.
-            layout.append({"key": p.el_key, "x": x, "y": fy if is_drawn else y, "w": w, "h": h,
-                           "home_y": y, "push_x": x - dx, "push_y": y - dy,
+            layout.append({"key": p.el_key, "x": x + ox, "y": (fy if is_drawn else y) + oy,
+                           "w": w, "h": h, "home_y": y + oy, "push_x": x - dx, "push_y": y - dy,
                            **({} if is_drawn else {"ghost": True})})
 
     if band_placed:
@@ -626,7 +643,7 @@ def _render_overlay_image(poster_bytes: bytes, style_doc_json: Mapping,
             heights.append((tb[3] - tb[1]) + band_pad_y)
         row0, _col0 = _normalize_anchor(band_placed[0].anchor)
         top = row0 == "top"
-        y = 0 if top else ph
+        y = oy if top else oy + ph
         for p, h, fnt in zip(band_placed, heights, fonts_fitted, strict=True):
             if not top:
                 y -= h
@@ -634,10 +651,10 @@ def _render_overlay_image(poster_bytes: bytes, style_doc_json: Mapping,
             # (down-positive, same convention as the normal badge stack
             # above) -- the stacking cursor itself (y) is unaffected, so
             # multiple bands keep their relative order regardless of offset.
-            by = int(min(max(y + p.y_off, 0), max(ph - h, 0)))  # never past an edge
-            _draw_band(work, p.text or "", fnt, by, h, pw, p.bg, p.fg)
+            by = int(min(max(y + p.y_off, oy), oy + max(ph - h, 0)))  # never past an edge
+            _draw_band(work, p.text or "", fnt, by, h, full_w, p.bg, p.fg)
             if layout is not None:
-                layout.append({"key": p.el_key, "x": 0, "y": by, "w": pw, "h": h})
+                layout.append({"key": p.el_key, "x": 0, "y": by, "w": full_w, "h": h})
             y += (h + band_gap) if top else -band_gap
 
     return work
@@ -681,6 +698,7 @@ def render_overlay_jpeg(poster_bytes: bytes, style_doc_json: Mapping,
                         filename: str = "",
                         rating_value: Optional[float] = None,
                         quality: int = 92,
+                        mark: bytes = OVERLAY_MARK,
                         sample_keys: Optional[Set[str]] = None,
                         layout: Optional[List[Dict[str, Any]]] = None) -> bytes:
     """Render ``poster_bytes`` with the posted style document; JPEG output.
@@ -703,7 +721,7 @@ def render_overlay_jpeg(poster_bytes: bytes, style_doc_json: Mapping,
         packs_profile=packs_profile, k9m=k9m, filename=filename, rating_value=rating_value,
         sample_keys=sample_keys, layout=layout)
     buf = io.BytesIO()
-    work.convert("RGB").save(buf, format="JPEG", quality=quality)
+    work.convert("RGB").save(buf, format="JPEG", quality=quality, comment=mark)
     return buf.getvalue()
 
 
