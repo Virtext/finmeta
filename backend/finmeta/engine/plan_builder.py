@@ -624,6 +624,7 @@ def _build_movie_plan(
             media_type="movie", tmdb_id=None, matched_by=None,
             library=library_name,
         )
+    _register_key(item.id, "movie", match.tmdb_id, config_dir)
 
     files: List[FileWrite] = []
     base = _movie_dir(item, mapper)
@@ -780,6 +781,7 @@ def _build_tvshow_plan(
             media_type="tvshow", tmdb_id=None, matched_by=None,
             library=library_name,
         )
+    _register_key(item.id, "tvshow", match.tmdb_id, config_dir)
 
     files: List[FileWrite] = []
     base = _show_dir(item, mapper)
@@ -1348,6 +1350,19 @@ def _field_locks(item_id: str, config_dir=None) -> Dict[str, Any]:
     """2.4 metadata field locks (lazy import: engine must not import api at load)."""
     from finmeta.api.overrides import field_locks_for
     return field_locks_for(config_dir, item_id)
+
+
+def _register_key(item_id: str, media_type: str, tmdb_id: Optional[int], config_dir=None) -> None:
+    """Tie this server id to its title's TMDb key before any state lookup, so
+    locks and picks survive the server handing out a new id (best-effort)."""
+    try:
+        db = Path(config_dir) / "overrides.db" if config_dir is not None else None
+        if db is None or not db.is_file():
+            return
+        from finmeta.api.overrides import OverrideStore
+        OverrideStore(db).register(item_id, media_type, tmdb_id)
+    except Exception:
+        logger.warning("stable key register failed for item %s", item_id, exc_info=True)
 
 
 def _lock_sha256(item_id: str, kind: str, config_dir=None) -> Optional[str]:

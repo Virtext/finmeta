@@ -4,6 +4,14 @@ What changed in each Finmeta release, written for the people running it.
 Each version also has a page under [Releases](https://github.com/Virtext/finmeta/releases),
 built from this file, and a matching Docker image: `ghcr.io/virtext/finmeta:<version>`.
 
+## [2.4.2] - 2026-12-05
+
+> Locked artwork stays locked when the media server gives a title a new item id, so applies stop rewriting images that did not change.
+
+### Fixed
+- **Images rewritten on every run.** Artwork locks, manual picks, skipped kinds, metadata field locks and reshuffle counts were stored under the media server's item id. Silo can give the same title a new id between two runs, and switching media server changes every id, so a title lost its lock and Finmeta picked and wrote its images again, often different ones. All of this is now stored under the title's TMDb id. On first start, Finmeta moves what it had under old item ids to the TMDb id, using the saved plans. A title that had two ids keeps the lock written most recently, which matches the file in the media folder.
+- **Note:** a movie and its 4K copy in another library now share their locks and picks, since they are the same title.
+
 ## [2.4.1] - 2026-12-04
 
 > Silo now shows the posters Finmeta writes, also where Silo had kept a provider image.

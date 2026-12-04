@@ -7,6 +7,7 @@ applied on top of the computed WritePlan so the plan/preview reflects them.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import sqlite3
 from pathlib import Path
@@ -27,7 +28,24 @@ _EXPORT_TABLES = {
     "skip_kinds": ("item_id", "kind"),
     "artwork_locks": ("item_id", "kind"),
     "field_locks": ("item_id", "field"),
+    "item_keys": ("item_id",),
 }
+
+#: Tables holding per-item state, moved to the stable key by ``register``:
+#: (second key column, timestamp column deciding which of two merged rows
+#: wins -- the newest, which the files on disk match; None keeps the stable row).
+_ITEM_STATE_TABLES = {
+    "overrides": ("kind", None),
+    "reshuffle_counts": ("kind", None),
+    "skip_kinds": ("kind", None),
+    "artwork_locks": ("kind", "locked_at"),
+    "field_locks": ("field", "locked_at"),
+    "lock_mismatch": ("kind", "first_seen"),
+}
+
+
+def stable_key(media_type: str, tmdb_id: Any) -> str:
+    return f"tmdb:{media_type}:{tmdb_id}"
 
 _FILENAME_FOR_KIND = {
     "poster": "poster.jpg", "backdrop": "backdrop.jpg", "logo": "logo.png",
@@ -65,7 +83,14 @@ def _content_sha256(source_ref: str, timeout: float = 30.0, *,
 
 
 class OverrideStore:
-    """SQLite store of manual candidate selections, keyed by (item_id, kind)."""
+    """SQLite store of per-item artwork state, keyed by (item key, kind).
+
+    The item key is the stable ``tmdb:<media_type>:<id>`` once the plan
+    builder has called :meth:`register` for a server item id, else the raw
+    id. Media servers do not keep item ids: Silo gave the same movie a new id
+    between two runs (2026-12-04), and switching server changes all of them.
+    Every method takes the server's item id and resolves it here.
+    """
 
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
@@ -139,8 +164,53 @@ class OverrideStore:
                     PRIMARY KEY (item_id, kind)
                 )"""
             )
+            # Server item id -> stable key (see the class docstring).
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS item_keys (
+                    item_id TEXT PRIMARY KEY,
+                    key     TEXT NOT NULL
+                )"""
+            )
+
+    # -- stable item keys -------------------------------------------------------
+    def key_for(self, item_id: str) -> str:
+        """The key ``item_id``'s state is stored under (the id itself if unregistered)."""
+        with self._conn() as conn:
+            row = conn.execute("SELECT key FROM item_keys WHERE item_id=?", (item_id,)).fetchone()
+        return row["key"] if row else item_id
+
+    def register(self, item_id: str, media_type: str, tmdb_id: Any) -> str:
+        """Point ``item_id`` at its title's stable key; returns the key.
+
+        State still stored under the raw ``item_id`` (written before it was
+        registered) moves to the key. Where the key already has a row, the
+        newer one wins for timestamped tables (it matches the file on disk),
+        the existing one otherwise.
+        """
+        if not item_id or tmdb_id is None:
+            return item_id
+        key = stable_key(media_type, tmdb_id)
+        with self._conn() as conn:
+            row = conn.execute("SELECT key FROM item_keys WHERE item_id=?", (item_id,)).fetchone()
+            if row and row["key"] == key:
+                return key
+            conn.execute("INSERT OR REPLACE INTO item_keys (item_id, key) VALUES (?,?)",
+                         (item_id, key))
+            for table, (col, ts) in _ITEM_STATE_TABLES.items():
+                # table/col/ts are hardcoded _ITEM_STATE_TABLES entries, never input.
+                if ts:  # the raw row is newer: drop the key's row so the raw one moves
+                    conn.execute(
+                        f"DELETE FROM {table} WHERE item_id=? AND {col} IN ("  # noqa: S608
+                        f"SELECT r.{col} FROM {table} r JOIN {table} k ON k.{col}=r.{col}"
+                        f" AND k.item_id=? WHERE r.item_id=? AND r.{ts} > k.{ts})",
+                        (key, key, item_id))
+                conn.execute(f"UPDATE OR IGNORE {table} SET item_id=? WHERE item_id=?",  # noqa: S608
+                             (key, item_id))
+                conn.execute(f"DELETE FROM {table} WHERE item_id=?", (item_id,))  # noqa: S608
+        return key
 
     def set(self, item_id: str, kind: str, ref: str, source: Optional[str] = None) -> None:
+        item_id = self.key_for(item_id)
         with self._conn() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO overrides (item_id, kind, ref, source) VALUES (?,?,?,?)",
@@ -148,12 +218,14 @@ class OverrideStore:
             )
 
     def clear(self, item_id: str, kind: str) -> bool:
+        item_id = self.key_for(item_id)
         with self._conn() as conn:
             cur = conn.execute(
                 "DELETE FROM overrides WHERE item_id=? AND kind=?", (item_id, kind))
         return cur.rowcount > 0
 
     def get(self, item_id: str, kind: str) -> Optional[Dict[str, str]]:
+        item_id = self.key_for(item_id)
         with self._conn() as conn:
             row = conn.execute(
                 "SELECT ref, source FROM overrides WHERE item_id=? AND kind=?",
@@ -162,9 +234,9 @@ class OverrideStore:
 
     def all_for(self, item_id: str) -> List[Dict[str, str]]:
         with self._conn() as conn:
-            rows = conn.execute(
-                "SELECT item_id, kind, ref, source FROM overrides WHERE item_id=?",
-                (item_id,)).fetchall()
+            rows = conn.execute(  # reported under the caller's id, not the stored key
+                "SELECT ? AS item_id, kind, ref, source FROM overrides WHERE item_id=?",
+                (item_id, self.key_for(item_id))).fetchall()
         return [dict(r) for r in rows]
 
     def all_by_item(self, item_ids: List[str]) -> Dict[str, List[Dict[str, str]]]:
@@ -178,6 +250,7 @@ class OverrideStore:
     # -- reshuffle counters (S9d4a step 2) -------------------------------
     def increment_reshuffle(self, item_id: str, kind: str) -> int:
         """Bump the per-(item, kind) counter; returns the new value."""
+        item_id = self.key_for(item_id)
         with self._conn() as conn:
             conn.execute(
                 """INSERT INTO reshuffle_counts (item_id, kind, count) VALUES (?,?,1)
@@ -190,6 +263,7 @@ class OverrideStore:
 
     def reshuffle_counts(self, item_id: str) -> Dict[str, int]:
         """All per-kind counters for an item ({} when none)."""
+        item_id = self.key_for(item_id)
         with self._conn() as conn:
             rows = conn.execute(
                 "SELECT kind, count FROM reshuffle_counts WHERE item_id=?",
@@ -198,18 +272,21 @@ class OverrideStore:
 
     # -- per-row plan handlers (S9d4b): skip a kind entirely ---------------
     def set_skip(self, item_id: str, kind: str) -> None:
+        item_id = self.key_for(item_id)
         with self._conn() as conn:
             conn.execute(
                 "INSERT OR IGNORE INTO skip_kinds (item_id, kind) VALUES (?,?)",
                 (item_id, kind))
 
     def clear_skip(self, item_id: str, kind: str) -> bool:
+        item_id = self.key_for(item_id)
         with self._conn() as conn:
             cur = conn.execute(
                 "DELETE FROM skip_kinds WHERE item_id=? AND kind=?", (item_id, kind))
         return cur.rowcount > 0
 
     def skipped_kinds(self, item_id: str) -> List[str]:
+        item_id = self.key_for(item_id)
         with self._conn() as conn:
             rows = conn.execute(
                 "SELECT kind FROM skip_kinds WHERE item_id=?", (item_id,)).fetchall()
@@ -227,6 +304,7 @@ class OverrideStore:
     # first successful apply, so later runs never re-query sources for it.
     def set_lock(self, item_id: str, kind: str, ref: str, sha256: str) -> None:
         import time
+        item_id = self.key_for(item_id)
         with self._conn() as conn:
             conn.execute(
                 """INSERT OR REPLACE INTO artwork_locks
@@ -234,6 +312,7 @@ class OverrideStore:
                 (item_id, kind, ref, sha256, time.time()))
 
     def get_lock(self, item_id: str, kind: str) -> Optional[Dict[str, object]]:
+        item_id = self.key_for(item_id)
         with self._conn() as conn:
             row = conn.execute(
                 "SELECT ref, sha256, locked_at FROM artwork_locks WHERE item_id=? AND kind=?",
@@ -241,6 +320,7 @@ class OverrideStore:
         return dict(row) if row else None
 
     def clear_lock(self, item_id: str, kind: str) -> bool:
+        item_id = self.key_for(item_id)
         with self._conn() as conn:
             cur = conn.execute(
                 "DELETE FROM artwork_locks WHERE item_id=? AND kind=?", (item_id, kind))
@@ -253,8 +333,9 @@ class OverrideStore:
         poster stays the same and nothing is downloaded or looked up again."""
         keep = set(keep_shas)
         n = 0
+        keys = {self.key_for(i) for i in item_ids}
         with self._conn() as conn:
-            for item_id in item_ids:
+            for item_id in keys:
                 rows = conn.execute(
                     "SELECT kind, sha256 FROM artwork_locks WHERE item_id=? AND "
                     "(kind='poster' OR kind LIKE 'season_poster%') "
@@ -274,6 +355,7 @@ class OverrideStore:
     def set_field_lock(self, item_id: str, field: str, value: Any) -> None:
         import json
         import time
+        item_id = self.key_for(item_id)
         with self._conn() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO field_locks (item_id, field, value, locked_at)"
@@ -282,18 +364,21 @@ class OverrideStore:
     def field_locks(self, item_id: str) -> Dict[str, Any]:
         """``{field: frozen value}`` for one item."""
         import json
+        item_id = self.key_for(item_id)
         with self._conn() as conn:
             rows = conn.execute("SELECT field, value FROM field_locks WHERE item_id=?",
                                 (item_id,)).fetchall()
         return {r["field"]: json.loads(r["value"]) for r in rows}
 
     def clear_field_lock(self, item_id: str, field: str) -> bool:
+        item_id = self.key_for(item_id)
         with self._conn() as conn:
             cur = conn.execute("DELETE FROM field_locks WHERE item_id=? AND field=?",
                                (item_id, field))
         return cur.rowcount > 0
 
     def get_mismatch(self, item_id: str, kind: str) -> Optional[Tuple[str, float]]:
+        item_id = self.key_for(item_id)
         with self._conn() as conn:
             row = conn.execute(
                 "SELECT sha256, first_seen FROM lock_mismatch WHERE item_id=? AND kind=?",
@@ -301,16 +386,19 @@ class OverrideStore:
         return (row["sha256"], row["first_seen"]) if row else None
 
     def set_mismatch(self, item_id: str, kind: str, sha256: str, first_seen: float) -> None:
+        item_id = self.key_for(item_id)
         with self._conn() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO lock_mismatch (item_id, kind, sha256, first_seen) "
                 "VALUES (?,?,?,?)", (item_id, kind, sha256, first_seen))
 
     def clear_mismatch(self, item_id: str, kind: str) -> None:
+        item_id = self.key_for(item_id)
         with self._conn() as conn:
             conn.execute("DELETE FROM lock_mismatch WHERE item_id=? AND kind=?", (item_id, kind))
 
     def locks_for_item(self, item_id: str) -> Dict[str, Dict[str, object]]:
+        item_id = self.key_for(item_id)
         with self._conn() as conn:
             rows = conn.execute(
                 "SELECT kind, ref, sha256, locked_at FROM artwork_locks WHERE item_id=?",
@@ -376,6 +464,40 @@ class OverrideStore:
                     count += 1
                 written[table] = count
         return written
+
+
+def register_from_plans(config_dir: Path, db_path: Optional[Path] = None) -> int:
+    """One-time move of state stored under raw server ids to stable keys.
+
+    Before stable keys, everything was stored under the server's item id. The
+    saved plans (``runs/plan-*.json``) say which title each id was; the
+    newest plan naming an id wins (a server may give an old id to another
+    title). Ids with no state, or in no plan, are left alone. Runs once per
+    ``overrides.db`` (its ``user_version``); returns how many ids it moved.
+    """
+    store = OverrideStore(Path(db_path) if db_path else Path(config_dir) / "overrides.db")
+    with store._conn() as conn:
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= 1:
+            return 0
+        have = set()
+        for table in _ITEM_STATE_TABLES:
+            have |= {r[0] for r in conn.execute(f"SELECT DISTINCT item_id FROM {table}")}  # noqa: S608 -- hardcoded table name
+    latest: Dict[str, Tuple[str, Any]] = {}
+    for plan_file in sorted((Path(config_dir) / "runs").glob("plan-*.json")):
+        try:
+            items = json.loads(plan_file.read_text()).get("items") or []
+        except (OSError, ValueError, AttributeError):
+            logger.warning("stable keys: skipped unreadable %s", plan_file.name)
+            continue
+        for it in items:
+            if isinstance(it, dict) and it.get("item_id") in have and it.get("tmdb_id") is not None:
+                latest[it["item_id"]] = (it.get("media_type") or "movie", it["tmdb_id"])
+    for item_id, (media_type, tmdb_id) in latest.items():
+        store.register(item_id, media_type, tmdb_id)
+    with store._conn() as conn:
+        conn.execute("PRAGMA user_version = 1")
+    logger.info("stable keys: moved state of %d item id(s) to TMDb keys", len(latest))
+    return len(latest)
 
 
 def apply_overrides(plan: WritePlan, overrides_by_item: Dict[str, List[Dict[str, str]]],

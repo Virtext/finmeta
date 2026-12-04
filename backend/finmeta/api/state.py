@@ -25,7 +25,7 @@ from finmeta.sources.factory import build_sources
 from finmeta.sources.tmdb import TmdbClient
 
 from finmeta.api.atomic import write_text_atomic
-from finmeta.api.overrides import OverrideStore
+from finmeta.api.overrides import OverrideStore, register_from_plans
 from finmeta.api.secrets import SecretsStore, secret_specs
 from finmeta.config.secretspec import (
     migrate_server_secret, resolve_secret as _resolve_secret, server_secret_name)
@@ -92,6 +92,10 @@ class AppContext:
         self._cache_lock = threading.Lock()
         self.preview_inputs: Dict[tuple, tuple] = {}  # routes_settings._preview_inputs
         self.overrides = OverrideStore(self._overrides_path)
+        try:  # once per overrides.db: state under old server ids -> TMDb keys
+            register_from_plans(self._config_dir, self._overrides_path)
+        except Exception:
+            _log.warning("stable keys: migration from saved plans failed", exc_info=True)
         secrets_path = self._config_dir / "secrets.yml"
         self.secrets = SecretsStore(
             secrets_path,
