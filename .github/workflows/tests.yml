@@ -16,7 +16,14 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install
-        run: pip install -e ".[dev]" uv
+        # From uv.lock, the same pins the Docker image ships: an unpinned
+        # install picked up fastapi 0.165.1, whose telemetry crashes every
+        # request in tests (2026-12-04), while the image runs 0.162.2.
+        run: |
+          pip install uv
+          uv export --frozen --extra dev --no-emit-project --format requirements.txt -o requirements.ci.txt
+          pip install -r requirements.ci.txt
+          pip install --no-deps -e .
       - name: Ruff
         # Triage 2026-11-15: the ~128 untriaged B904/S110/etc. findings this
         # comment used to reference (predating the 2026-11-11 audit) are now
