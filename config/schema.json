@@ -62,6 +62,85 @@
       "title": "BackupConfig",
       "type": "object"
     },
+    "DiscordChannel": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Send notifications to a Discord channel.",
+          "help": "Posts each notification to a Discord channel through a webhook. Create one in Discord (channel settings, Integrations, Webhooks) and save its URL as the Discord webhook URL under Secrets: the URL itself is the password.",
+          "title": "Enabled",
+          "type": "boolean"
+        }
+      },
+      "title": "DiscordChannel",
+      "type": "object"
+    },
+    "EmailChannel": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Send notifications by e-mail (SMTP).",
+          "help": "Sends each notification as an e-mail through your SMTP server. Fill in the server, sender and recipients below; the SMTP password goes under Secrets.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "from_addr": {
+          "default": "",
+          "description": "Sender address, e.g. finmeta@example.com.",
+          "help": "The From address. Many providers require it to match the login account.",
+          "title": "From Addr",
+          "type": "string"
+        },
+        "host": {
+          "default": "",
+          "description": "SMTP server host name.",
+          "help": "Host name of the SMTP server, e.g. `smtp.gmail.com` or `mail.example.com`.",
+          "title": "Host",
+          "type": "string"
+        },
+        "port": {
+          "default": 587,
+          "description": "SMTP server port.",
+          "help": "Usually 587 with STARTTLS, 465 with SSL, or 25 without encryption.",
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Port",
+          "type": "integer"
+        },
+        "security": {
+          "default": "starttls",
+          "description": "Connection encryption: starttls, ssl or none.",
+          "enum": [
+            "starttls",
+            "ssl",
+            "none"
+          ],
+          "help": "`starttls` upgrades a plain connection (port 587), `ssl` encrypts from the start (port 465), `none` sends unencrypted, only sensible on a trusted local network.",
+          "title": "Security",
+          "type": "string"
+        },
+        "to": {
+          "description": "Recipient addresses.",
+          "help": "One or more addresses that receive the notifications.",
+          "items": {
+            "type": "string"
+          },
+          "title": "To",
+          "type": "array"
+        },
+        "username": {
+          "default": "",
+          "description": "SMTP login user name (empty = no login).",
+          "help": "The account to log in with. Leave empty for a relay that accepts mail without login. The password is the SMTP password under Secrets.",
+          "title": "Username",
+          "type": "string"
+        }
+      },
+      "title": "EmailChannel",
+      "type": "object"
+    },
     "FanartSource": {
       "additionalProperties": false,
       "properties": {
@@ -185,6 +264,27 @@
         "type"
       ],
       "title": "FilterCollection",
+      "type": "object"
+    },
+    "GotifyChannel": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Send notifications to Gotify.",
+          "help": "Posts each notification to a Gotify server. Set the server URL below and the application token (created in Gotify under Apps) under Secrets.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "url": {
+          "default": "",
+          "description": "Gotify server URL, e.g. http://gotify:80.",
+          "help": "The base URL of your Gotify server, without `/message`, e.g. `http://gotify:80` or `https://gotify.example.com`. Must be http:// or https://.",
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "title": "GotifyChannel",
       "type": "object"
     },
     "ImdbDatasetsSource": {
@@ -539,6 +639,96 @@
         "type"
       ],
       "title": "MovieLibrary",
+      "type": "object"
+    },
+    "NotificationEvents": {
+      "additionalProperties": false,
+      "description": "Which run outcomes send a notification (2.4). One message per run, never per item.",
+      "properties": {
+        "apply_changes": {
+          "default": true,
+          "description": "Notify when an apply wrote files.",
+          "help": "Sends one message when a library or whole-server apply finishes and wrote at least one file, with the number of files written. An apply that changed nothing sends nothing. Applies started by the server's webhook use `webhook_items` instead.",
+          "title": "Apply Changes",
+          "type": "boolean"
+        },
+        "run_failed": {
+          "default": true,
+          "description": "Notify when a run (apply, scan, collections, scheduled job) fails.",
+          "help": "Sends one message when any run ends with an error: a manual or scheduled apply, a health scan, a collections sync. The message names the run, its scope and the last error from its log. Refused runs (for example while `dry_run` is on) are not failures and send nothing.",
+          "title": "Run Failed",
+          "type": "boolean"
+        },
+        "scan_new_findings": {
+          "default": true,
+          "description": "Notify when a health scan finds issues the previous scan did not have.",
+          "help": "Sends one message per health scan that found new issues compared with the previous scan of the same scope, counted by severity. Issues that were already there, or that you ignored, are not counted again, so a nightly scan only speaks up when something changed.",
+          "title": "Scan New Findings",
+          "type": "boolean"
+        },
+        "webhook_items": {
+          "default": true,
+          "description": "Notify when the server's webhook led to a new title being processed.",
+          "help": "Sends one message per new title that the server's webhook handed to Finmeta, once its apply wrote files. A season import is one title, not one message per episode: the webhook is debounced before the apply runs.",
+          "title": "Webhook Items",
+          "type": "boolean"
+        }
+      },
+      "title": "NotificationEvents",
+      "type": "object"
+    },
+    "NotificationsConfig": {
+      "additionalProperties": false,
+      "description": "Outbound notifications (2.4): ntfy, Discord, Gotify, e-mail.\n\nTokens, the Discord webhook URL and the SMTP password are secrets in the\nSettings store, never in this file. A notification that fails is logged and\nnever fails the run that triggered it.",
+      "properties": {
+        "discord": {
+          "$ref": "#/$defs/DiscordChannel",
+          "description": "Discord channel.",
+          "help": "Messages in a Discord channel through a channel webhook."
+        },
+        "email": {
+          "$ref": "#/$defs/EmailChannel",
+          "description": "E-mail channel (SMTP).",
+          "help": "Notifications by e-mail through an SMTP server."
+        },
+        "events": {
+          "$ref": "#/$defs/NotificationEvents",
+          "description": "Which run outcomes send a notification.",
+          "help": "Choose what is worth a message. Every event sends at most one message per run. See NotificationEvents."
+        },
+        "gotify": {
+          "$ref": "#/$defs/GotifyChannel",
+          "description": "Gotify channel.",
+          "help": "Push notifications through a self-hosted Gotify server."
+        },
+        "ntfy": {
+          "$ref": "#/$defs/NtfyChannel",
+          "description": "ntfy channel.",
+          "help": "Push notifications through ntfy (ntfy.sh or self-hosted)."
+        }
+      },
+      "title": "NotificationsConfig",
+      "type": "object"
+    },
+    "NtfyChannel": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Send notifications to ntfy.",
+          "help": "Posts each notification to an ntfy topic. Set the topic URL below; for a protected topic, also set the ntfy access token under Secrets.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "url": {
+          "default": "",
+          "description": "Full ntfy topic URL, e.g. https://ntfy.sh/my-finmeta.",
+          "help": "The topic URL including the server, e.g. `https://ntfy.sh/my-finmeta` or `http://ntfy.lan/finmeta`. On the public ntfy.sh server anyone who knows the topic name can read it, so pick a hard-to-guess name or use an access token. Must be http:// or https://.",
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "title": "NtfyChannel",
       "type": "object"
     },
     "OmdbSource": {
@@ -1587,6 +1777,11 @@
       "description": "Sonarr and Radarr instances.",
       "help": "Your Sonarr (`media_apps.sonarr`) and Radarr (`media_apps.radarr`) instances. Each has a url, the name of the secret holding its API key, timeout, verify_ssl and enabled. Finmeta is read-only against these \u2014 it never adds, edits or deletes anything.",
       "tier": "basic"
+    },
+    "notifications": {
+      "$ref": "#/$defs/NotificationsConfig",
+      "description": "Outbound notifications: ntfy, Discord, Gotify, e-mail (2.4).",
+      "help": "Where Finmeta sends a short message when a run fails, an apply wrote files, the webhook processed a new title, or a health scan found new issues. Each channel is switched on separately; its token or password lives under Secrets. A failed notification never fails the run. See NotificationsConfig."
     },
     "overlays": {
       "$ref": "#/$defs/OverlaysConfig",
