@@ -4,6 +4,13 @@ What changed in each Finmeta release, written for the people running it.
 Each version also has a page under [Releases](https://github.com/Virtext/finmeta/releases),
 built from this file, and a matching Docker image: `ghcr.io/virtext/finmeta:<version>`.
 
+## [2.4.1] - 2026-12-04
+
+> Silo now shows the posters Finmeta writes, also where Silo had kept a provider image.
+
+### Fixed
+- **Silo kept its own poster.** Silo could keep a poster from a metadata provider as the current image even after it had read the new poster Finmeta wrote, so the overlay never appeared. After an apply, Finmeta now makes each poster, backdrop and logo it wrote the current image in Silo. Images that Silo already takes from the media folder are left alone. Jellyfin and Emby are not affected.
+
 ## [2.4.0] - 2026-12-04
 
 > An in-app alert bell, a What's new page, notifications, metadata locks, an Explain panel, a Rebuild posters repair, and fixes for doubled overlays, poster language, rotation and per-server API keys.

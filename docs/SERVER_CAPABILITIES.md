@@ -92,7 +92,10 @@ Operator decision: **hybrid**. `server.url` = Silo's Jellyfin-compat port (conta
 - `refresh_item` → `POST /admin/items/<content_id>/refresh-metadata` (`quick`: rescans the folder).
 - Content ids come from the catalog (`content_id`), not guessed: a series can be
   `series-tvdb-81189` although it has a TMDb id (seen 2026-12-02).
-- Capabilities: `item_paths`, `sidecar_images`, `item_refresh`, `collections` (level B). The plan
+- Capabilities: `item_paths`, `sidecar_images`, `item_refresh`, `collections` (level B),
+  `pin_local_images` (2026-12-04: Silo kept a TVDB poster current over a refreshed local
+  `poster.jpg`; after refresh+poll the executor pins each written poster/backdrop/logo via
+  `POST /admin/items/{id}/images/apply` unless `current.<type>_url` is already `local/`). The plan
   drops playlist actions, with a visible `server` warning (`_server_supported`).
 
 Level B -- collections (2026-12-02, measured against `finmeta-silo`):

@@ -291,3 +291,35 @@ def test_silo_v2_gives_up_after_repeated_429(monkeypatch):
     with pytest.raises(JellyfinError, match="429"):
         client.get_collections()
     client.close()
+
+
+@respx.mock
+def test_silo_pins_a_written_local_image_its_current_one_overrides():
+    """Seen 2026-12-04: after apply + refresh Silo listed the new local poster.jpg but kept
+    a TVDB poster as current, so the overlay never showed. Pin the local one; leave a type
+    whose current image is already local (Silo follows that file itself)."""
+    client = _silo()
+    _silo_info()
+    client._content_ids["s1"] = "series-tvdb-9"
+    local = "file:///mnt/data/Show; X (2011)/poster.jpg?v=10-20"
+    respx.get("http://web/api/v2/admin/items/series-tvdb-9/images").mock(
+        return_value=httpx.Response(200, json={
+            "items": [
+                {"provider_id": "local", "type": "poster", "original_url": local},
+                {"provider_id": "local", "type": "backdrop",
+                 "original_url": "file:///mnt/data/Show; X (2011)/backdrop.jpg?v=1-2"},
+                {"provider_id": "tvdb", "type": "poster", "original_url": "tvdb://p/1.jpg"}],
+            "page": {"has_more": False},
+            "current": {"poster_url": "tvdb/series/9/poster/original.ab.webp",
+                        "backdrop_url": "local/series/series-tvdb-9/cd/backdrop/original.ef.webp"}}))
+    apply = respx.post("http://web/api/v2/admin/items/series-tvdb-9/images/apply").mock(
+        return_value=httpx.Response(200, json={"content_id": "series-tvdb-9", "stored_path": "x",
+                                               "thumbhash": "y"}))
+
+    assert client.pin_local_images("s1", {"poster": "poster.jpg", "backdrop": "backdrop.jpg",
+                                          "logo": "logo.png"}) == 1
+    assert apply.call_count == 1
+    assert json.loads(apply.calls.last.request.content) == {
+        "original_url": local, "type": "poster", "provider_id": "local"}
+    assert "pin_local_images" in client.capabilities
+    client.close()

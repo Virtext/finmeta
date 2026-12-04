@@ -11,7 +11,7 @@ import logging
 import posixpath
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
-from urllib.parse import urljoin
+from urllib.parse import unquote, urljoin, urlsplit
 
 import httpx
 
@@ -50,7 +50,8 @@ class SiloClient(JellyfinClient):
     alert_name = "silo"
     # Level B: collections via /api/v2/admin/collections. No playlists, item image upload or
     # unlock: the plan skips those visibly.
-    capabilities = frozenset({"item_paths", "sidecar_images", "item_refresh", "collections"})
+    capabilities = frozenset({"item_paths", "sidecar_images", "item_refresh", "collections",
+                              "pin_local_images"})
 
     def __init__(self, base_url: str, *, api_url: str, token: Optional[str] = None,
                  timeout: float = 30.0, verify_ssl: bool = True, **kw: Any) -> None:
@@ -222,6 +223,33 @@ class SiloClient(JellyfinClient):
         if not cid:
             raise ValueError(f"no Silo content id for item {item_id}")
         self._v2_request("POST", f"/admin/items/{cid}/refresh-metadata", json={})
+
+    def pin_local_images(self, item_id: str, files: Dict[str, str]) -> int:
+        """Make the sidecars Finmeta wrote (image type -> file name) the item's current images.
+
+        Silo can keep a provider image current over a fresh local one (2026-12-04: a TVDB
+        poster stayed while the new poster.jpg was listed), so the overlay never showed. A
+        type whose current image is already local is left alone: Silo follows that file.
+        Returns how many images were pinned."""
+        _, cid = self._content_id(item_id)
+        # shortcut: first page only; Silo lists local images first (2026-12-04). Page if
+        # a pin is ever missed on an item with more than 200 images.
+        page = self._v2_request("GET", f"/admin/items/{cid}/images", params={"limit": 200}) or {}
+        current = page.get("current") or {}
+        pinned = 0
+        for kind, name in files.items():
+            if str(current.get(f"{kind}_url") or "").startswith("local/"):
+                continue
+            hit = next((x for x in page.get("items") or []
+                        if x.get("provider_id") == "local" and x.get("type") == kind
+                        and posixpath.basename(unquote(urlsplit(
+                            x.get("original_url") or "").path)) == name), None)
+            if hit is None:
+                continue
+            self._v2_request("POST", f"/admin/items/{cid}/images/apply", json={
+                "original_url": hit["original_url"], "type": kind, "provider_id": "local"})
+            pinned += 1
+        return pinned
 
     # -- collections via /api/v2/admin/collections (level B) ----------------------
     # Collection ids are Silo's v2 ids; members go in and out as v2 content ids and come

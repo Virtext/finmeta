@@ -740,6 +740,21 @@ def apply_plan(
             log(db_path, run_id, "warn",
                 f"poll timeout: ImageTags/ThemeSongs not confirmed after {poll_timeout:.0f}s")
 
+    # -- 6: servers that can keep a provider image over a refreshed sidecar (Silo)
+    if "pin_local_images" in getattr(jf, "capabilities", ()):
+        for item in plan.items:
+            files = {fw.kind: Path(fw.target_path).name for fw in item.files
+                     if fw.status != "unchanged" and fw.kind in ("poster", "backdrop", "logo")}
+            if not files:
+                continue
+            try:
+                n = jf.pin_local_images(item.item_id, files)
+                result.api_calls += n
+                if n:
+                    log(db_path, run_id, "info", f"pinned {n} local image(s) {item.item_id}")
+            except Exception as exc:
+                logger.warning("pinning local images failed for %s: %s", item.item_id, exc)
+
     # -- 7: manifest + job log ---------------------------------------------
     record(manifest, config_dir=config_dir)
     # S9d5: trash + retention (CLAUDE.md §4.1) -- best-effort, never fails

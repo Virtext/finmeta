@@ -595,6 +595,65 @@ class TestApplyNoop:
         assert result.files_written == 1
         jf.refresh_item.assert_called_with("mov001")
 
+
+    def test_silo_pins_the_written_images_after_refresh(self, tmp_path: Path):
+        """2026-12-04: Silo kept a provider poster current over the fresh local poster.jpg.
+        A server with "pin_local_images" gets the written poster/backdrop/logo file names,
+        not unchanged files or season posters (those refresh their own season)."""
+        base = tmp_path / "media"
+        base.mkdir(parents=True, exist_ok=True)
+        (base / "logo.png").write_bytes(b"LOGO")
+        assets = tmp_path / "assets"; assets.mkdir()
+        src = assets / "p.jpg"; src.write_bytes(b"NEWPOSTER")
+        sp = assets / "s.jpg"; sp.write_bytes(b"SEASON")
+        cfg = _make_config(dry_run=False, media_root=str(tmp_path / "media"))
+        plan = WritePlan(items=[
+            ItemPlan(
+                item_id="ser001", item_name="T", media_type="tvshow",
+                tmdb_id=1, matched_by="provider_id",
+                files=[
+                    FileWrite(target_path=str(base / "poster.jpg"), kind="poster",
+                              source_ref=str(src),
+                              content_sha256=hashlib.sha256(b"NEWPOSTER").hexdigest(),
+                              status="create"),
+                    FileWrite(target_path=str(base / "logo.png"), kind="logo",
+                              source_ref="/nonexistent/l.png",
+                              content_sha256=hashlib.sha256(b"LOGO").hexdigest(),
+                              status="unchanged"),
+                    FileWrite(target_path=str(base / "season01-poster.jpg"), kind="season_poster",
+                              source_ref=str(sp),
+                              content_sha256=hashlib.sha256(b"SEASON").hexdigest(),
+                              status="create", meta={"season": 1, "refresh_item_id": "sea001"}),
+                ],
+            ),
+        ])
+        jf, tmdb = MagicMock(), MagicMock()
+        jf.capabilities = frozenset({"sidecar_images", "item_refresh", "pin_local_images"})
+        jf.pin_local_images.return_value = 1
+        db, cfg_dir = tmp_path / "jobs.db", tmp_path / "config"
+        cfg_dir.mkdir()
+        result = apply_plan(plan, "r1", cfg, jf, tmdb,
+                            config_dir=cfg_dir, db_path=db, poll_timeout=0.1)
+        assert result.errors == []
+        jf.pin_local_images.assert_called_once_with("ser001", {"poster": "poster.jpg"})
+
+    def test_pin_is_skipped_without_the_capability(self, tmp_path: Path):
+        """Jellyfin/Emby show the sidecar after refresh; no pin call there."""
+        cfg = _make_config(dry_run=False, media_root=str(tmp_path / "media"))
+        base = tmp_path / "media"; base.mkdir(parents=True, exist_ok=True)
+        src = tmp_path / "p.jpg"; src.write_bytes(b"P")
+        plan = WritePlan(items=[ItemPlan(
+            item_id="mov001", item_name="T", media_type="movie", tmdb_id=1,
+            matched_by="provider_id",
+            files=[FileWrite(target_path=str(base / "poster.jpg"), kind="poster",
+                             source_ref=str(src), content_sha256=hashlib.sha256(b"P").hexdigest(),
+                             status="create")])])
+        jf, tmdb = MagicMock(), MagicMock()
+        jf.capabilities = frozenset({"sidecar_images", "item_refresh"})
+        db, cfg_dir = tmp_path / "jobs.db", tmp_path / "config"
+        cfg_dir.mkdir()
+        apply_plan(plan, "r1", cfg, jf, tmdb, config_dir=cfg_dir, db_path=db, poll_timeout=0.1)
+        jf.pin_local_images.assert_not_called()
     def test_poll_detects_a_synchronous_refresh_without_burning_the_timeout(self, tmp_path: Path):
         """Operator-reported (2026-10-25): every apply with a real image
         write took ~2 extra minutes with nothing visibly happening, even
