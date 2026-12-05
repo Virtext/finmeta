@@ -261,7 +261,7 @@ FEATURES: Dict[str, Dict[str, str]] = {
                                 "sync for you: Top 50 Popular (movies/shows), Highest Rated (7.5+), "
                                 "and Adaptive Seasonal Collections (a whole calendar of holiday "
                                 "collections — New Year's, Valentine's, Easter, Halloween, "
-                                "Christmas and more, pick which under \"Choose holidays\" — each only present in Jellyfin during its "
+                                "Christmas and more, pick which under \"Choose holidays\" — each only present on your media server during its "
                                 "own window). These always need a full, all-libraries run, never a "
                                 "single-library one — use the \"Apply (all libraries)\" button at the "
                                 "bottom of this tab, or a schedule with no library restriction "

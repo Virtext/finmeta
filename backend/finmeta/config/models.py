@@ -1452,7 +1452,7 @@ class Config(_Strict):
         "`adaptive_seasonal`, `top_popular_movies`) — see the Collections tab for the full catalog. "
         "`adaptive_seasonal` drives a whole calendar of holiday collections (New Year's, "
         "Valentine's Day, Easter, Halloween, Christmas and more; switch single ones off with "
-        "`seasonal_disabled`), each only present in Jellyfin "
+        "`seasonal_disabled`), each only present on your media server "
         "during its own window and deleted automatically outside it (recreated next time it's "
         "active); chart presets (Top 50 Popular, Highest Rated) are always kept in sync. Applies "
         "automatically to every enabled library of the matching type — no per-library selection "

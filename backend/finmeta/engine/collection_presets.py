@@ -145,7 +145,7 @@ KNOWN_PRESETS: dict[str, CollectionPreset] = {
         id="adaptive_seasonal", label="Adaptive Seasonal Collections",
         library_type="movies", kind="seasonal_adaptive",
         description="Automatically creates and removes holiday movie collections through the "
-        "year -- pick which holidays below. Each is only present in Jellyfin during its own "
+        "year -- pick which holidays below. Each is only present on your media server during its own "
         "window. Christmas additionally needs MDBList enabled with a saved key (Settings > "
         "External services) -- same prerequisite as Trending.",
     ),
@@ -333,8 +333,8 @@ KNOWN_PRESETS["franchises"] = CollectionPreset(
     id="franchises", label="Franchise collections", library_type="movies", kind="franchise",
     description="One collection per movie series (TMDb collection, e.g. 'The Example Saga "
     "Collection') you have at least 2 movies of, named exactly as on TMDb. New titles join "
-    "automatically. If Jellyfin already made a collection with the same name, Finmeta leaves it "
-    "alone until you choose 'Let Finmeta manage' on the In Jellyfin tab.",
+    "automatically. If your media server already has a collection with the same name, Finmeta leaves it "
+    "alone until you choose 'Let Finmeta manage' on the first Collections tab.",
 )
 
 # TV status collections: shows whose current Sonarr

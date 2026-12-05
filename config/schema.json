@@ -1699,7 +1699,7 @@
     },
     "collection_presets": {
       "description": "Active built-in preset collection ids (S9f2).",
-      "help": "Ids of built-in preset collections to keep active (e.g. `adaptive_seasonal`, `top_popular_movies`) \u2014 see the Collections tab for the full catalog. `adaptive_seasonal` drives a whole calendar of holiday collections (New Year's, Valentine's Day, Easter, Halloween, Christmas and more; switch single ones off with `seasonal_disabled`), each only present in Jellyfin during its own window and deleted automatically outside it (recreated next time it's active); chart presets (Top 50 Popular, Highest Rated) are always kept in sync. Applies automatically to every enabled library of the matching type \u2014 no per-library selection needed. Only evaluated on a full (all-libraries) plan/apply, not a single-library or single-item run.",
+      "help": "Ids of built-in preset collections to keep active (e.g. `adaptive_seasonal`, `top_popular_movies`) \u2014 see the Collections tab for the full catalog. `adaptive_seasonal` drives a whole calendar of holiday collections (New Year's, Valentine's Day, Easter, Halloween, Christmas and more; switch single ones off with `seasonal_disabled`), each only present on your media server during its own window and deleted automatically outside it (recreated next time it's active); chart presets (Top 50 Popular, Highest Rated) are always kept in sync. Applies automatically to every enabled library of the matching type \u2014 no per-library selection needed. Only evaluated on a full (all-libraries) plan/apply, not a single-library or single-item run.",
       "items": {
         "type": "string"
       },
