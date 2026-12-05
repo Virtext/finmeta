@@ -13,16 +13,16 @@ praised :class:`finmeta.arr.base.ArrClient` for being *structurally*
 read-only; the base :class:`JellyfinClient` is now the same, and this
 subclass carries everything that isn't.
 
-Only ``scripts/jf_bootstrap.py`` and the test suite import this module --
-never any production code path.
+It lives under scripts/ (outside the shipped package): only
+``scripts/jf_bootstrap.py`` and the test suite import it.
 """
 from __future__ import annotations
 
 import time
 from typing import Callable, List, Optional, Sequence
 
-from .client import JellyfinClient, JellyfinError, _join
-from .types import AuthResult, Item, Library
+from finmeta.jellyfin_client.client import JellyfinClient, JellyfinError, _join
+from finmeta.jellyfin_client.types import AuthResult, Item, Library
 
 
 class ServerResetRequired(RuntimeError):

@@ -36,19 +36,8 @@ export interface FileEntry {
   source_ref: string;
 }
 
-export interface ItemView {
-  item_id: string;
-  item_name: string;
-  media_type: 'movie' | 'tvshow';
-  tmdb_id: number | null;
-  matched_by: string | null;
-  files: FileEntry[];
-  diff: { create: number; update: number; unchanged: number };
-  status: 'empty' | 'changes' | 'clean';
-}
-
 /** Jellyfin-only item (GET .../items/light): no TMDb/diff/status -- just
- * enough to list and search. See LibraryBrowser.tsx. */
+ * enough to list and search. */
 export interface ItemLightView {
   item_id: string;
   item_name: string;
@@ -57,12 +46,6 @@ export interface ItemLightView {
   // grid's cached image URL changes whenever the image actually does.
   poster_tag?: string | null;
   year?: number | null;
-}
-
-export interface UnmatchedView {
-  item_id: string;
-  name: string;
-  reason: string;
 }
 
 export interface LibraryView {
@@ -92,26 +75,7 @@ export interface ProviderWarning {
   provider: string; error: string; count: number;
 }
 
-export interface LibItemsResp {
-  library: string;
-  /** S9d4c Fase A step 3: this library's master switch + effective overlay
-   * profile/element count (profile wins, auto-migration already applied). */
-  enabled: boolean;
-  overlay_profile: string | null;
-  overlay_element_count: number;
-  /** S9d2-fix2 step 6a-fix: per-instance api_key_valid (invalid reference — re-save). */
-  media_apps?: Record<'sonarr' | 'radarr', ArrInstanceView[]>;
-  items: ItemView[];
-  /** Present only on a paginated request (limit given): the full Movie/
-   * Series count before slicing, so the caller knows if more pages remain. */
-  total_items?: number | null;
-  unmatched: UnmatchedView[];
-  /** S9d2-fix2 step 6b: provider errors that degraded to "no candidates". */
-  provider_warnings?: ProviderWarning[];
-  summary: { items: number; create: number; update: number; unchanged: number };
-}
-
-/** GET .../items/light -- what the browser loads first (see LibraryBrowser.tsx).
+/** GET .../items/light -- what the browser loads first
  * Paginated (2026-10-30 fix): `items` is one page; `total_items`/`has_more`
  * tell the UI whether to offer "Load more". */
 export interface LibItemsLightResp {
@@ -201,22 +165,6 @@ export interface JobResp {
     items: number; files: number; unmatched: number; actions: number;
     format: string | null;
   } | null;
-}
-
-export interface ActiveRunScope {
-  action: string | null;
-  library: string | null;
-  item_id: string | null;
-}
-
-export interface HealthResp {
-  status: string;
-  version: string;
-  config_loaded: boolean;
-  config_error: string | null;
-  dry_run: boolean;
-  active_run: string | null;
-  active_run_scope: ActiveRunScope | null;
 }
 
 // ---- S9a: auth + settings types ----
@@ -325,7 +273,6 @@ export interface ScanFinding {
   fixed_at: string | null;        // a fix was submitted; rescan to confirm
 }
 
-export interface ScansResp { scans: ScanRow[] }
 export interface LatestScanResp {
   scan: ScanRow | null;
   counts: ScanCounts;

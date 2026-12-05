@@ -21,8 +21,8 @@ class _Strict(BaseModel):
 
 
 # Element keys in render order: rating logos first, then info text, then the
-# S9g1/K7a TV-status + S9g2/K7b trending-rank ribbons, ribbon text last.
-# "network" (2026-10-23, TV shows only): the streaming/broadcast network from
+# K7a TV-status + K7b trending-rank ribbons, ribbon text last.
+# "network" (TV shows only): the streaming/broadcast network from
 # TMDb's own `networks` field, badge images lazily fetched from Kometa-Team/
 # Default-Images -- see engine.network_logos.
 ELEMENT_KEYS: List[str] = [
@@ -45,20 +45,6 @@ RATING_LABELS = {
 _HEX = r"^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$"
 
 
-def element_labels() -> Dict[str, str]:
-    """Element key \u2192 human label (for the editor UI)."""
-    out = dict(RATING_LABELS)
-    out.update({
-        "resolution": "Resolution", "hdr": "HDR / Dolby Vision",
-        "audio": "Audio codec / Atmos",
-        "network": "Network / streaming service (TV shows only)",
-        "status": "TV status (Sonarr)",
-        "trending_rank": "Trending rank (MDBList)",
-        "ribbon": "Ribbon text",
-    })
-    return out
-
-
 class ElementStyle(_Strict):
     """Per-element placement + look inside an overlay style."""
 
@@ -69,8 +55,7 @@ class ElementStyle(_Strict):
         description="Override for the base anchor; one of the 3x3 grid positions.",
         json_schema_extra={"help": "Anchor point on a 3\u00d73 grid. Empty follows the global position."})
     # +/-1500 reference px (poster = 1000 wide, ~1500 tall) so a badge can reach
-    # any spot; +/-500 was too tight once several badges stack in one corner
-    # (operator-reported 2026-11-15: badges pinned at 500, drag stopped moving them).
+    # any spot; +/-500 was too tight once several badges stack in one corner.
     x_offset: int = Field(default=0, ge=-1500, le=1500,
                           description="Pixel offset from the anchor, horizontal.")
     y_offset: int = Field(default=0, ge=-1500, le=1500,
@@ -210,6 +195,6 @@ def all_presets() -> List[dict]:
 __all__ = [
     "ELEMENT_KEYS", "GRID_POSITIONS", "ElementStyle", "OverlayStyleDoc",
     "PRESETS", "preset_ratings_bottom", "preset_resolution_audio_top",
-    "preset_ribbon_corner", "preset_minimal", "element_labels", "all_presets",
+    "preset_ribbon_corner", "preset_minimal", "all_presets",
     "RATING_ELEMENT_KEYS", "RATING_LABELS",
 ]

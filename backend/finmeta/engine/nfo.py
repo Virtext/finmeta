@@ -28,28 +28,6 @@ DEFAULT_TV_FIELDS = [
     "plot", "status", "mpaa", "genres", "studios", "rating",
 ]
 
-# Map config field names to NFO XML element names.
-# Fields not in this map are always written (uniqueid, lockdata).
-_FIELD_TO_ELEMENT = {
-    "title": "title",
-    "originaltitle": "originaltitle",
-    "sorttitle": "sorttitle",
-    "year": "year",
-    "premiered": "premiered",
-    "plot": "plot",
-    "overview": "plot",
-    "tagline": "tagline",
-    "runtime": "runtime",
-    "mpaa": "mpaa",
-    "genres": "genre",
-    "studios": "studio",
-    "rating": "ratings",
-    "status": "status",
-    "season": "season",
-    "episode": "episode",
-    "aired": "aired",
-}
-
 # Root element per media type.
 _ROOT = {
     "movie": "movie",
@@ -113,19 +91,6 @@ def _add_uniqueid(parent: ET.Element, media_type: str, tmdb_id: Any,
 def _add_lockdata(parent: ET.Element) -> None:
     """Add ``<lockdata>true</lockdata>`` (override O4)."""
     ET.SubElement(parent, "lockdata").text = "true"
-
-
-def _write_field(parent: ET.Element, field: str, value: Any) -> None:
-    """Write a single config field to the NFO root element."""
-    if field == "genres":
-        _add_repeated(parent, "genre", value)
-    elif field == "studios":
-        _add_repeated(parent, "studio", value)
-    elif field == "rating":
-        _add_ratings(parent, value)
-    else:
-        elem = _FIELD_TO_ELEMENT.get(field, field)
-        _add_element(parent, elem, value)
 
 
 _XML_DECL = '<?xml version="1.0" encoding="utf-8"?>\n'

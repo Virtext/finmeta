@@ -723,7 +723,7 @@
         "url": {
           "default": "",
           "description": "Full ntfy topic URL, e.g. https://ntfy.sh/my-finmeta.",
-          "help": "The topic URL including the server, e.g. `https://ntfy.sh/my-finmeta` or `http://ntfy.lan/finmeta`. On the public ntfy.sh server anyone who knows the topic name can read it, so pick a hard-to-guess name or use an access token. Must be http:// or https://.",
+          "help": "The topic URL including the server, e.g. `https://ntfy.sh/my-finmeta` or `http://ntfy.lan/finmeta`. On the public ntfy.sh server anyone who knows the topic name can read it, and this URL is stored in config.yml and in backups, so pick a hard-to-guess name or use an access token. Must be http:// or https://.",
           "title": "Url",
           "type": "string"
         }

@@ -1,7 +1,6 @@
 """Tests for image pack matchers (SPEC S9 D3 step 2)."""
 from __future__ import annotations
 
-import pytest
 
 from finmeta.engine.image_packs import CategoryDef
 from finmeta.engine.image_pack_matchers import (

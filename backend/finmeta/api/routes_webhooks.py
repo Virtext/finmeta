@@ -1,6 +1,5 @@
-"""Jellyfin webhook (2026-10-23): auto-apply overlays/artwork the moment a
-new movie or episode lands in Jellyfin, instead of waiting for the next
-scheduled cron run.
+"""Jellyfin webhook: auto-apply overlays/artwork the moment a new movie or
+episode lands in Jellyfin, instead of waiting for the next scheduled run.
 
 Needs the official Jellyfin "Webhook" plugin, pointed at a Generic
 destination with "Item Added" enabled for the libraries Finmeta manages,
@@ -12,13 +11,10 @@ notification as JSON, which already includes the ``ItemId`` and
 ``NotificationType`` this route needs, so no template has to be written.
 With it OFF *and* no template set (the plugin's own default for a
 freshly-added destination) the rendered body is **empty** -- the plugin
-still POSTs, Finmeta still answers 200, and nothing whatsoever happens.
-This cost a full debugging session on 2026-11-05 because an earlier version
-of this docstring claimed no template was required without mentioning the
-checkbox that makes that true; ``webhook_receive`` now names the setting in
-its own skip message for an empty body.
+still POSTs, Finmeta still answers 200, and nothing happens;
+``webhook_receive`` names the setting in its skip message for an empty body.
 
-Emby (2.3.0, measured against Emby 4.10 on 2026-12-03): its built-in Webhooks
+Emby (measured against Emby 4.10): its built-in Webhooks
 notifier (Settings > Notifications > Webhooks, no Premiere needed) posts JSON
 like ``{"Event": "library.new", "Item": {"Id": ..., "Type": ...}}`` -- no
 ``NotificationType``/``ItemId``. Both shapes are read; the token URL is the
@@ -45,6 +41,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from apscheduler.triggers.date import DateTrigger
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 
 from finmeta.api.deps import get_ctx
 from finmeta.api.run_service import submit_run
@@ -58,12 +55,9 @@ router = APIRouter(prefix="/api", tags=["webhooks"])
 _HASH_SECRET_NAME = "jellyfin_webhook_token_hash"  # noqa: S105 -- a field name, not a secret
 
 #: Buffer between a webhook ItemAdded hit and actually running the apply.
-#: Confirmed live 2026-11-05: Jellyfin's own LibraryMonitor (real-time file
-#: watcher) takes ~60s after a file finishes writing before it even starts
-#: refreshing the item, before any metadata/image generation happens on top
-#: of that -- applying immediately on the webhook POST risks overlaying a
-#: poster Jellyfin hasn't actually produced yet. Not configurable (yet);
-#: revisit if 90s proves too short/long in practice.
+#: Jellyfin's LibraryMonitor takes ~60s after a file finishes writing before
+#: it even starts refreshing the item, so applying at once risks overlaying a
+#: poster Jellyfin hasn't produced yet.
 WEBHOOK_APPLY_DELAY = timedelta(seconds=90)
 
 
@@ -73,7 +67,7 @@ def _hash(token: str) -> str:
 
 def _get_ci(d: Dict[str, Any], *names: str) -> Optional[Any]:
     """Case-insensitive key lookup -- Jellyfin's webhook plugin uses
-    PascalCase (``ItemId``), but a custom operator template could send
+    PascalCase (``ItemId``), but a custom template could send
     anything."""
     lower = {str(k).lower(): v for k, v in d.items()}
     for n in names:
@@ -178,11 +172,9 @@ async def webhook_receive(
 
     raw = await request.body()
     if not raw.strip():
-        # By far the most common real-world misconfiguration -- the plugin's
-        # Generic destination defaults to no template and "Send All
-        # Properties" off, which renders to nothing at all. Name the fix in
-        # the message: a bare "invalid JSON body" sent a 2026-11-05 session
-        # digging through the plugin's own config XML to work this out.
+        # The most common misconfiguration: the plugin's Generic destination
+        # defaults to no template and "Send All Properties" off, which renders
+        # to nothing. Name the fix in the message.
         logger.info(
             "webhook: skipped (empty body) -- tick \"Send All Properties\" on this "
             "destination in Jellyfin's Webhook plugin, or give it a payload template"
@@ -216,7 +208,8 @@ async def webhook_receive(
         logger.info("webhook: skipped (no ItemId in payload)")
         return {"ok": True, "skipped": "no ItemId in payload"}
 
-    target_id, reason = _resolve_apply_target(ctx, str(item_id))
+    # Blocking media-server calls: off the event loop, or a webhook burst stalls every request.
+    target_id, reason = await run_in_threadpool(_resolve_apply_target, ctx, str(item_id))
     if target_id is None:
         logger.info("webhook: skipped for item %s (%s)", item_id, reason)
         return {"ok": True, "skipped": reason or "item not in a Finmeta-managed library"}

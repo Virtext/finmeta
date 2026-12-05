@@ -16,7 +16,7 @@ from finmeta.engine import executor, plan_builder
 from finmeta.engine.nfo import movie_nfo, tvshow_nfo
 from finmeta.engine.plan import ItemPlan
 from finmeta.jellyfin_client.types import Item
-from tests.test_api import _new_context, tmp_config  # noqa: F401
+from tests.test_api import _new_context
 
 TMDB_MOVIE = {"title": "Source Title", "original_title": "Source Original",
               "release_date": "2001-02-03", "overview": "Source plot.",

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Optional
 
 from finmeta.jellyfin_client.types import Item
 from finmeta.sources.tmdb import TmdbClient, TmdbError
@@ -126,15 +126,4 @@ def match_item(item: Item, tmdb: TmdbClient, media_type: str,
     )
 
 
-def match_items(items: List[Item], tmdb: TmdbClient,
-                item_media_type: "dict", language: Optional[str] = None
-                ) -> List[MatchResult]:
-    """Match a list of items. ``item_media_type`` maps item.id -> "movie"|"tvshow"."""
-    results = []
-    for item in items:
-        mt = item_media_type.get(item.id, "movie")
-        results.append(match_item(item, tmdb, mt, language))
-    return results
-
-
-__all__ = ["MatchResult", "match_item", "match_items"]
+__all__ = ["MatchResult", "match_item"]

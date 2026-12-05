@@ -93,25 +93,6 @@ class _FakeJF:
                        sort_by=None, sort_order=None, search_term=None) -> ItemPage:
         return ItemPage(items=[], total_record_count=0, start_index=start_index or 0)
 
-    def get_media_streams_raw_or_objects(self, item_id):
-        from finmeta.jellyfin_client.types import MediaStream
-        out = []
-        for s in self._RAW:
-            if (s.get("Type") or "").lower() == "video":
-                out.append(MediaStream(index=0, type="Video", width=s["Width"],
-                                       height=s["Height"], codec=s["Codec"],
-                                       video_range_type=s.get("VideoRangeType"),
-                                       profile=s.get("Profile")))
-            else:
-                out.append(MediaStream(index=1, type="Audio", channels=s["Channels"],
-                                       codec=s.get("Codec"), profile=s.get("Profile")))
-        return out
-
-    # The preview endpoint fetches RAW dicts; keep the legacy object method too so any
-    # old caller still works. Both derive from _RAW to stay consistent.
-    def get_media_streams(self, item_id):
-        return self.get_media_streams_raw_or_objects(item_id)
-
     def get_item_media_streams_raw(self, item_id):
         import copy
         return [copy.deepcopy(s) for s in self._RAW]

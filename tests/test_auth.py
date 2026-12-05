@@ -96,7 +96,6 @@ def test_api_auth_first_run_setup_login(auth_client, auth_ctx):
     assert auth_client.post("/api/auth/login", json={"password": "bad"}).status_code == 401
     assert auth_client.post("/api/auth/login", json={"password": "s3cretpw"}).status_code == 200
     assert auth_client.get("/api/config").status_code == 200
-    assert auth_client.get("/api/auth/me").json() == {"username": "admin"}
 
 
 def test_api_auth_logout(auth_client):
@@ -115,7 +114,6 @@ def test_account_change_username_and_password(auth_client, auth_ctx):
         "current_password": "s3cretpw", "new_username": "operator", "new_password": "n3wpass99"})
     assert r.status_code == 200 and r.json() == {"ok": True, "username": "operator"}
     assert auth_ctx.auth.username == "operator"
-    assert auth_client.get("/api/auth/me").json() == {"username": "operator"}
     # old username no longer works, old password no longer works
     assert auth_client.post("/api/auth/login", json={"username": "admin", "password": "n3wpass99"}).status_code == 401
     assert auth_client.post("/api/auth/login", json={"username": "operator", "password": "s3cretpw"}).status_code == 401
@@ -148,7 +146,6 @@ def test_account_validation(auth_client):
     r = auth_client.post("/api/auth/account", json={
         "current_password": "s3cretpw", "new_password": "n3wpass99"})
     assert r.status_code == 200 and r.json()["username"] == "admin"
-    assert auth_client.get("/api/auth/me").json() == {"username": "admin"}
 
 
 def test_login_requires_username_and_password(auth_client):

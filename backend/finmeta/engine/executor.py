@@ -73,28 +73,16 @@ def _nfo_bytes(item: ItemPlan, cfg: Config, tmdb: TmdbClient, config_dir=None) -
     """Re-generate NFO bytes for a 'generated' FileWrite.
 
     Must use the SAME library ``plan_builder`` resolved this item against
-    (``item.library``), not just "the first configured library of the
-    right media type" (audit 2026-11-11 "B4"). In any install with two
-    movie libraries (or two TV libraries) configuring different
-    ``metadata.fields``, re-deriving by type picked whichever library
-    happened to be first in config for every item of that type -- so the
-    regenerated NFO bytes disagreed with what the plan hashed for every
-    item in the OTHER library, which then failed the apply's hash check
-    and silently skipped the write (``kind == "metadata"`` is not
-    http-sourced, so a mismatch there takes the "never write that"
-    branch, not the "source changed" one). The exact same class of bug
-    was already found and fixed once in
-    ``routes_candidates._default_candidates_provider``; this was the
-    second copy of the rule, missed.
+    (``item.library``, audit B4), not the first configured library of the
+    right media type: with two libraries of one type and different
+    ``metadata.fields`` the bytes would disagree with the planned hash and
+    the write would be silently skipped.
     """
     language = cfg.language
     lib = cfg.libraries.get(item.library) if item.library else None
     if lib is None:
-        # No library recorded on the plan (an older cached plan.json from
-        # before this field existed, or a test's own hand-built ItemPlan)
-        # -- fall back to the previous best-effort guess rather than
-        # crashing, same degrade-gracefully pattern as every other
-        # optional/missing field in this codebase.
+        # No library recorded (an older cached plan.json or a hand-built
+        # ItemPlan): fall back to the best-effort guess by media type.
         for lc in cfg.libraries.values():
             if item.media_type == "movie" and isinstance(lc, MovieLibrary):
                 lib = lc
@@ -143,24 +131,16 @@ def _fetch_content(
     raise FileNotFoundError(f"source_ref not found: {fw.source_ref}")
 
 
-# -- write containment (audit 2026-11-11 "B6") ------------------------------
+# -- write containment (audit B6) -------------------------------------------
 
 def _write_allowed(target: Path, cfg: Config) -> bool:
     """True when ``target`` resolves inside one of ``cfg.path_mappings``'
     local roots -- the only places Finmeta is ever supposed to write.
 
-    Defense in depth, not the primary mechanism: every ``FileWrite.
-    target_path`` is already built by ``engine.paths``/``PathMapper.
-    translate`` from a configured mapping, so this should always hold.
-    It is not a guarantee -- ``engine.paths.show_dir``'s ``.parent.parent``
-    heuristic once wrote posters and NFOs into the top of the whole media
-    share for a dotted show-folder name (reported live 2026-10-25, fixed
-    separately), and a stored candidate override used to reach a
-    ``FileWrite.target_path`` with no path validation at all (fixed
-    separately, "A1") -- so the plan's own contents are not an
-    unconditionally trustworthy source for what gets written where.
-    CLAUDE.md §5 and docs/ARCHITECTURE.md both promise this containment to
-    the operator; this is what actually enforces it.
+    Defense in depth: every ``FileWrite.target_path`` is already built from
+    a configured mapping, but path heuristics and stored overrides have
+    escaped it before, so the plan's contents are not trusted for where
+    writes go.
     """
     try:
         resolved = target.resolve()
@@ -189,17 +169,16 @@ def _atomic_write(target: Path, content: bytes) -> None:
 
 def _maybe_lock_artwork(fw: FileWrite, item_id: str, config_dir: Path,
                         *, heal: bool = False) -> None:
-    """S9d5: on an image kind's first successful write/upload, pin the
+    """On an image kind's first successful write/upload, pin the
     candidate it used (``fw.meta["lock_ref"]``/``"lock_sha256"``, set by
     ``engine.plan_builder``/``engine.overlay.overlay_file_write``) so later
     runs never re-query TMDb/fanart for this item+kind again -- only a
     manual override or an explicit "re-pick" (``OverrideStore.clear_lock``,
     via ``POST /api/items/{id}/reshuffle``) changes it after that.
 
-    Never overwrites an existing lock (that is the whole point -- "first
-    run locks it"), except with ``heal``: the same image's lock carries a hash
-    that neither its source nor the file on disk has. Best-effort: any failure is swallowed, same safety
-    pattern as the other overrides.db helpers in ``engine.plan_builder``.
+    Never overwrites an existing lock ("first run locks it"), except with
+    ``heal``: the same image's lock carries a hash that neither its source
+    nor the file on disk has. Best-effort: any failure is swallowed.
     """
     season = fw.meta.get("season")
     kind = fw.kind if season is None else f"{fw.kind}:{season}"
@@ -271,9 +250,9 @@ def _collection_poster_bytes(action: ApiAction, name: str) -> Tuple[bytes, str]:
 def _ensure_collection_posters(actions: Sequence[ApiAction], jf: JellyfinClient,
                                managed: Set[str], config_dir: Path) -> Tuple[int, List[str]]:
     """Give every Finmeta-managed collection from this run a poster if it has
-    none yet (operator 2026-11-30), or redraw one FINMETA set when the design or
-    source changed (2026-12-01; managed_collections.load_posters). A poster set by
-    anyone else -- the user's upload, Jellyfin -- is never replaced.
+    none yet, or redraw one FINMETA set when the design or source changed
+    (managed_collections.load_posters). A poster set by anyone else -- the
+    user's upload, Jellyfin -- is never replaced.
     Returns (API calls made, warning messages)."""
     wanted = {a.name: a for a in actions if a.kind == "collection"}
     if not wanted:
@@ -317,12 +296,11 @@ def _apply_api_action(action: ApiAction, jf: JellyfinClient, managed: Set[str]) 
                 f"collection {action.name!r} exists on the media server but was not created by "
                 "Finmeta -- left untouched (Collections page: 'Let Finmeta manage')")
     if action.kind == "collection" and action.action == "sync":
-        # S9f2: full membership reconciliation, used by preset collections.
-        # Unlike the "create" branch below (additive-only), this removes
-        # members that no longer belong and deletes the Jellyfin collection
-        # outright once it would have zero members (e.g. a seasonal preset
-        # outside its active month) instead of leaving an empty collection
-        # behind -- recreated automatically next time add_ids is non-empty.
+        # Full membership reconciliation, used by preset collections.
+        # Unlike the additive "create" branch below, this removes members
+        # that no longer belong and deletes the collection once it would be
+        # empty (e.g. a seasonal preset outside its window); it is recreated
+        # when add_ids is non-empty again.
         existing = found
         wanted = set(action.add_ids)
         if existing is None:
@@ -379,10 +357,9 @@ def reread_movie_nfo(jf: JellyfinClient, item_id: str, *, refresh: bool = True) 
     """Make Jellyfin read a movie's Finmeta movie.nfo again.
 
     A locked item never re-reads its NFO, and Finmeta's own ``<lockdata>``
-    locks every movie it writes (2799 of 2849 on the public server,
-    2026-11-28). So: unlock, refresh metadata only (images untouched), and
-    the NFO's ``<lockdata>`` locks it again. Only for an NFO Finmeta owns --
-    unlocking a lock the user set would otherwise stick.
+    locks nearly every movie it writes. So: unlock, refresh metadata only
+    (images untouched), and the NFO's ``<lockdata>`` locks it again. Only for
+    an NFO Finmeta owns -- unlocking a lock the user set would otherwise stick.
     """
     jf.unlock_item(item_id)
     if refresh:
@@ -415,35 +392,15 @@ def _poll_refresh(
     """Poll until ImageTags are set for item_ids and ThemeSongs exist for
     theme_song_ids. Returns True when all checks pass, False on timeout.
 
-    ``pre_tags`` (2026-10-25, operator-reported "every apply with an image
-    change takes ~2 extra minutes"): the baseline ImageTag to compare
-    against, captured by the CALLER before it triggers the refresh. Must not
-    be captured in here -- Jellyfin's single-item ``/Items/{id}/Refresh``
-    commonly completes synchronously (the tag is already updated by the time
-    that HTTP call returns), so capturing the baseline after the refresh (as
-    this function used to do internally) reads the ALREADY-NEW tag as the
-    baseline -- the tag then never looks like it "changed" and every apply
-    with a real image write burned the full ``timeout`` for no reason, even
-    though the write had already succeeded. ``None`` (the default) falls
-    back to capturing it here for any caller that genuinely polls before
-    triggering its own refresh elsewhere.
+    ``pre_tags``: the baseline ImageTags, captured by the CALLER before it
+    triggers the refresh. Jellyfin's ``/Items/{id}/Refresh`` often completes
+    synchronously, so a baseline taken after it already shows the new tag
+    and the poll would burn the full ``timeout``. ``None`` captures it here.
 
-    Bounded (audit 2026-11-11 "C2"): this used to re-check EVERY id on EVERY
-    round regardless of whether it had already settled, and never broke out
-    of a round's loop on the first still-unsettled id -- a library-wide
-    apply touching 1000 posters could issue up to ``timeout / poll_interval``
-    × 1000 ``get_item`` calls to confirm one boolean. Settled ids are now
-    dropped from the working set the moment they're confirmed, so a later
-    round only re-checks what's actually still pending, and a round's
-    sub-loop stops at the first id that isn't settled yet -- the round has
-    already failed at that point, so there is nothing to learn from checking
-    the rest. Returns exactly the same True/False this always did.
-
-    The working sets are ``dict``s used purely for their insertion-ordered,
-    O(1)-removal membership (there are no values) -- a plain ``set`` would
-    work just as well functionally, but its iteration order is unspecified,
-    which would make "stops at the first unsettled id" unverifiable from
-    the outside."""
+    Settled ids drop out of the working set (audit C2), and a round stops at
+    the first unsettled id, so a big apply doesn't issue ids x rounds
+    ``get_item`` calls. The working sets are ``dict``s for their insertion
+    order, which keeps "stops at the first unsettled id" deterministic."""
     deadline = time.monotonic() + timeout
     if pre_tags is None:
         # Capture the set of items that already have image tags (should be
@@ -463,8 +420,7 @@ def _poll_refresh(
         for iid in list(remaining_images):
             try:
                 it = jf.get_item(iid)
-                # Empty dict = Jellyfin has no image for the item yet (what
-                # ImageTags=None used to mean before it was typed as a dict).
+                # Empty dict = Jellyfin has no image for the item yet.
                 sig = _image_sig(it)
                 if sig and sig != pre_tags.get(iid):
                     del remaining_images[iid]
@@ -520,12 +476,8 @@ def apply_plan(
 
     # -- 1+2: backups + atomic file writes ----------------------------------
     for item in plan.items:
-        # Audit 2026-11-11 "C4": the routine "wrote ..." line below used to
-        # be its own log() call (one INSERT+COMMIT) per file -- a 1000-file
-        # apply was 1000 of them just for this. Batched per item instead
-        # (log_many, one transaction) and flushed once the item's files are
-        # done; error/warning lines stay immediate (rare, and worth seeing
-        # live) via the usual log().
+        # Audit C4: "wrote ..." lines are batched per item (log_many, one
+        # transaction); errors/warnings stay immediate via log().
         item_log_entries: List[Tuple[str, str, str]] = []
         for fw in item.files:
             if fw.kind == "metadata" and nfo_owned_elsewhere(Path(fw.target_path)):
@@ -536,13 +488,9 @@ def apply_plan(
                 continue
             if fw.status == "unchanged":
                 result.files_unchanged += 1
-                # S9d5: the on-disk/Jellyfin content already matches this
-                # FileWrite's candidate -- safe (and necessary) to (re-)lock
-                # here too, not just on an actual write. Otherwise a re-pick
-                # that happens to resolve back to the same bytes (e.g.
-                # best_rated, which reshuffle can't change) would leave the
-                # item permanently unlocked -- "unchanged" never reaching the
-                # write branch below where locking normally happens.
+                # Content already matches this FileWrite's candidate: lock here
+                # too, not only on a write, or a re-pick that resolves back to
+                # the same bytes would leave the item permanently unlocked.
                 _maybe_lock_artwork(fw, item.item_id, config_dir)
                 continue
             # Fetch content
@@ -577,10 +525,8 @@ def apply_plan(
                 # engine.net.fetch_bytes, so it is a VERIFIED-complete body
                 # from the very source this FileWrite names. The planned
                 # hash disagreeing with it means the plan's own download was
-                # the bad one (a short read -- ~360 backdrops/logos per run
-                # were lost to this before fetch_bytes existed) or the source
-                # changed since. Either way the freshly verified bytes are
-                # the better answer than skipping the write.
+                # the bad one (a short read) or the source changed since.
+                # Either way the verified bytes beat skipping the write.
                 if "lock_sha256" in fw.meta:
                     fw.meta["lock_sha256"] = actual_sha
                 if _sha256_file(Path(fw.target_path)) == actual_sha:
@@ -617,29 +563,18 @@ def apply_plan(
             manifest.files.append(RunFile(
                 path=str(target), status=status,
                 backup_relpath=rel,
-                # audit 2026-11-11 "B3": what undo() compares the CURRENT
-                # on-disk content against before touching this path.
-                # actual_sha is the hash of the bytes just written (not
-                # necessarily fw.content_sha256 -- the "source changed
-                # since plan" branch above can write verified-but-
-                # different bytes than the plan originally hashed).
+                # Audit B3: what undo() compares the CURRENT on-disk content
+                # against. actual_sha is the hash of the bytes just written,
+                # which the "source changed" branch above can make differ from
+                # fw.content_sha256.
                 content_sha256=actual_sha,
                 kind=fw.kind,
                 base_ref=(fw.meta or {}).get("lock_ref"),
                 base_sha256=(fw.meta or {}).get("lock_sha256"),
             ))
-            # Audit 2026-11-11 "B2": persist the manifest after EVERY write,
-            # not only once at the very end (step 7). A manifest written
-            # once at the end means an interrupted run -- a container
-            # restart, an OOM kill, an operator stop mid-apply -- leaves
-            # config/backups/<run_id>/ full of correct originals with NO
-            # manifest naming them, so `finmeta undo` (load_manifest) raises
-            # FileNotFoundError and nothing can be restored, despite the
-            # backups being right there. A whole-manifest rewrite is cheap
-            # (one small JSON file); doing it once per file keeps the
-            # on-disk manifest always a true prefix of what has actually
-            # happened, so undo can recover everything completed so far no
-            # matter when the run stops.
+            # Audit B2: persist the manifest after EVERY write, so an
+            # interrupted run (restart, OOM kill, stop) still leaves a manifest
+            # naming its backups and `finmeta undo` can restore what was done.
             record(manifest, config_dir=config_dir, durable=False)
             result.files_written += 1
             item_log_entries.append(
@@ -702,9 +637,8 @@ def apply_plan(
         image_items.extend(fw.meta["refresh_item_id"] for fw in written
                            if fw.meta.get("refresh_item_id"))
 
-    # Baseline ImageTags, captured BEFORE the refresh calls below -- see
-    # _poll_refresh's docstring for why this must happen first, not inside
-    # _poll_refresh after the (often-synchronous) refresh already ran.
+    # Baseline ImageTags, captured BEFORE the refresh calls below (see
+    # _poll_refresh's docstring).
     pre_image_tags: Dict[str, Dict[str, str]] = {}
     for iid in image_items:
         try:
@@ -757,8 +691,8 @@ def apply_plan(
 
     # -- 7: manifest + job log ---------------------------------------------
     record(manifest, config_dir=config_dir)
-    # S9d5: trash + retention (CLAUDE.md §4.1) -- best-effort, never fails
-    # an otherwise-successful apply.
+    # Trash + retention -- best-effort, never fails an otherwise-successful
+    # apply.
     try:
         swept = trash.sweep_if_due(config_dir, cfg.backup_retention_days)
         pruned_runs = prune_runs_dir(config_dir, cfg.backup.keep_runs)

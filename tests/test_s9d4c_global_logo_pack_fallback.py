@@ -129,7 +129,6 @@ def test_global_logo_pack_used_when_profile_has_no_packs(tmp_path):
 
 def test_missing_logo_file_falls_back_to_text(tmp_path):
     """logo_packs set, but no res_1080p.png installed -- text badge, no crash."""
-    config_dir = tmp_path / "config"
     poster, rendered = _render_poster(tmp_path, logo_packs=["kometa"])
     assert _orange_pixel_count(rendered) == 0
     # Still composited (not a plain re-encode) -- a text badge was drawn.

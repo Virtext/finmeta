@@ -158,7 +158,7 @@ def delete_bundle(name: str, ctx: AppContext = Depends(get_ctx)) -> dict:
     return {"deleted": name}
 
 
-async def _read_capped_body(request: Request, limit: int) -> bytes:
+async def _read_capped_body(request: Request, limit: int, what: str = "bundle") -> bytes:
     """Read the request body, refusing (413) as soon as ``limit`` is
     exceeded rather than after buffering the whole thing first.
 
@@ -176,7 +176,7 @@ async def _read_capped_body(request: Request, limit: int) -> bytes:
             if int(declared) > limit:
                 raise HTTPException(
                     status_code=413,
-                    detail=f"bundle is larger than {limit} bytes")
+                    detail=f"{what} is larger than {limit} bytes")
         except ValueError:
             pass  # malformed header: fall through to the real, streamed check
     buf = bytearray()
@@ -185,7 +185,7 @@ async def _read_capped_body(request: Request, limit: int) -> bytes:
         if len(buf) > limit:
             raise HTTPException(
                 status_code=413,
-                detail=f"bundle is larger than {limit} bytes")
+                detail=f"{what} is larger than {limit} bytes")
     return bytes(buf)
 
 

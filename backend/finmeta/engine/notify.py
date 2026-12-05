@@ -61,7 +61,8 @@ def send_discord(url: Optional[str], msg: Message, client: httpx.Client) -> None
     if not url:
         raise ValueError("no Discord webhook URL saved under Secrets")
     _post(client, _check_url(url, "Discord webhook"),
-          json={"content": f"**{msg.title}**\n{msg.body}"[:2000]})
+          # No pings: titles/paths in the body could contain @everyone.
+          json={"content": f"**{msg.title}**\n{msg.body}"[:2000], "allowed_mentions": {"parse": []}})
 
 
 def send_gotify(ch: Any, token: Optional[str], msg: Message, client: httpx.Client) -> None:

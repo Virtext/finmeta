@@ -39,12 +39,9 @@ def _utcnow() -> str:
 
 
 def _conn(db_path: Path) -> sqlite3.Connection:
-    """The shared WAL connection for ``db_path`` (audit 2026-11-11 "C4").
-
-    Every call site below uses this as ``with _conn(db_path) as conn:`` --
-    sqlite3's context manager only commits-or-rolls-back on exit, it never
-    closes, so switching this from "open a fresh connection every call" to
-    "reuse one shared connection" needed no changes at any call site."""
+    """The shared WAL connection for ``db_path`` (audit C4). Used as
+    ``with _conn(db_path) as conn:`` -- sqlite3's context manager only
+    commits or rolls back on exit, it never closes."""
     return shared_connection(db_path)
 
 
@@ -52,9 +49,8 @@ def _conn(db_path: Path) -> sqlite3.Connection:
 #: :func:`_migrate` on every open, guarded by PRAGMA table_info -- never a
 #: destructive rebuild, so an existing database keeps every row.
 _RUNS_ADDED_COLUMNS = (
-    # S11a: what a run actually was. Until now the action and scope existed
-    # only inside a log line ("plan started scope=lib:Filmer"), so no list of
-    # runs could say what any of them did.
+    # What a run actually was (action and scope), so a list of runs can say
+    # what each did.
     ("action", "TEXT"),      # "plan" | "apply" | "scan"
     ("scope", "TEXT"),       # "lib:<name>" | "item:<id>" | "all"
     ("tier", "INTEGER"),     # scan tier (NULL for plan/apply)
@@ -108,7 +104,7 @@ def start_run(db_path: Path, run_id: str, plan_sha256: str = "",
     records the run up front and :func:`apply_plan` re-records it with the real
     plan sha; both rows must be the same row, never a UNIQUE violation.
 
-    ``action``/``scope`` (S11a) are COALESCEd on conflict: the second caller
+    ``action``/``scope`` are COALESCEd on conflict: the second caller
     (``apply_plan``) does not know them and must not blank out what the worker
     already recorded."""
     with _conn(db_path) as conn:
@@ -159,15 +155,10 @@ def log(db_path: Path, run_id: str, level: str, message: str) -> None:
 
 
 def log_many(db_path: Path, run_id: str, entries: Sequence[Tuple[str, str, str]]) -> None:
-    """Append several log entries in one transaction (audit 2026-11-11
-    "C4"): the executor used to call :func:`log` once per file written --
-    one INSERT+COMMIT each -- so a 1000-file apply was 1000 of them just
-    for the routine "wrote ..." line. ``entries`` is ``(ts, level,
-    message)`` tuples, timestamped by the CALLER at the moment each line
-    was generated (not here), so batching the commit never shifts what a
-    line's own ``ts`` says actually happened. A no-op for an empty
-    sequence (the common case: most items write without needing any of
-    this)."""
+    """Append several log entries in one transaction (audit C4).
+    ``entries`` is ``(ts, level, message)`` tuples, timestamped by the
+    CALLER when each line was generated, so batching never shifts a line's
+    ``ts``. A no-op for an empty sequence."""
     if not entries:
         return
     with _conn(db_path) as conn:
@@ -193,11 +184,10 @@ def list_runs_page(
     db_path: Path, *, limit: int = 50, offset: int = 0,
     status: Optional[str] = None, action: Optional[str] = None,
 ) -> tuple:
-    """``(rows, total)`` of runs, newest first, paged and filtered (S11a).
+    """``(rows, total)`` of runs, newest first, paged and filtered.
 
-    :func:`list_runs` returns EVERY row and is kept for its existing callers
-    (the log export caps itself separately). A long-lived install has
-    thousands of runs, so the Activity Center reads through this instead.
+    :func:`list_runs` returns EVERY row; a long-lived install has thousands
+    of runs, so the Activity Center reads through this instead.
     """
     init_db(db_path)
     where, args = [], []

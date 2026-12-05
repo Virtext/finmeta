@@ -1,9 +1,7 @@
-"""Backup trash + retention (S9d5, CLAUDE.md §4.1, SPEC override O5/O7).
+"""Backup trash + retention (SPEC override O5/O7).
 
-"Gamle versjoner -> papirkurv med oppbevaringstid (f.eks. 14 dager), deretter
-slettes de. Originalbildet fra Jellyfin beholdes alltid (undo)." (Old
-versions -> trash with a retention period, then they get deleted. The
-original image from Jellyfin is always kept, for undo.)
+Old versions go to a trash with a retention period, then get deleted; the
+original image from Jellyfin is always kept, for undo.
 
 ``engine.runs.backup`` writes one copy per run under
 ``config/backups/<run_id>/<relpath>`` and NEVER deletes anything -- left
@@ -60,24 +58,13 @@ def sweep_to_trash(config_dir: Path = DEFAULT_CONFIG_DIR) -> int:
 
     Ordered by ``engine.runs.run_epoch`` -- the SAME ordering
     ``find_original_backup`` uses to decide which copy is the true
-    pre-Finmeta original -- never by ``st_mtime``. Audit 2026-11-11 "B1":
-    this previously sorted by ``st_mtime``, which disagrees with
-    ``run_epoch`` whenever anything mtime-preserving (``rsync -a``,
-    ``cp -p``, a restore, the Unraid mover) touches a backed-up file
-    between runs. When the two orderings disagreed, this function could
-    trash (and ``purge_expired`` could then permanently delete) the one
-    copy ``find_original_backup`` depends on never going away -- after
-    which every later overlay re-render composites onto Finmeta's own
-    prior output instead of the real original (the exact O7 violation
-    this whole module exists to prevent), with no way back.
+    pre-Finmeta original -- never by ``st_mtime`` (audit B1): mtime-preserving
+    copies (``rsync -a``, a restore, the Unraid mover) would let this trash,
+    and later purge, the one original O7 depends on.
 
-    Sort key is ``(run_epoch, mtime)`` -- mtime only breaks a tie between
-    two run ids that don't match the real ``run-<epoch>-<hex>`` pattern (a
-    hand-made run id in a test sorts to ``float("inf")`` and would
-    otherwise tie with every other hand-made id, falling back to
-    whatever order the filesystem happens to hand directory entries out
-    in). This is the exact same two-key sort ``find_original_backup``
-    already uses, for the same reason.
+    Sort key is ``(run_epoch, mtime)``: mtime only breaks ties between run
+    ids that don't match ``run-<epoch>-<hex>`` (hand-made test ids), same
+    two-key sort as ``find_original_backup``.
 
     Returns the number of files moved. Best-effort per file: one failure
     (e.g. a permissions issue) is skipped, never aborts the whole sweep.
@@ -110,13 +97,8 @@ def purge_expired(config_dir: Path = DEFAULT_CONFIG_DIR, retention_days: int = 1
     Returns the number of files deleted.
 
     Also prunes the now-empty ``<run_id>/<relpath-dir>/`` directories left
-    behind by those deletes (audit 2026-11-11 "D13"): the file-only unlink
-    loop never removed them, so ``config/trash/`` accumulated empty
-    directory trees forever. Deepest-first so a child directory emptying
-    out lets its now-empty parent get removed in the same pass; ``rmdir()``
-    only succeeds on an empty directory, so a dir that still holds a
-    not-yet-expired entry is left alone, same best-effort-per-entry style
-    as the delete loop above.
+    behind (audit D13), deepest-first so an emptied parent goes in the same
+    pass; ``rmdir()`` leaves any dir that still holds an unexpired entry.
     """
     if retention_days <= 0:
         return 0
@@ -166,9 +148,8 @@ _SLOW_SWEEP_INTERVAL = 86400.0
 def sweep_if_due(config_dir: Path = DEFAULT_CONFIG_DIR, retention_days: int = 14) -> Dict[str, int]:
     """:func:`sweep`, but at most once a day where it is slow.
 
-    Operator-reported 2026-11-16: every apply -- even a one-file artwork fix
-    -- ended with ~8 minutes of sweeping ~40k backup/trash files on an Unraid
-    share. Retention is counted in days, so a daily sweep loses nothing. The
+    Sweeping ~40k backup/trash files on a slow share can take minutes, and
+    retention is counted in days, so a daily sweep loses nothing. The
     last sweep's duration is kept in ``<config>/.trash-sweep``; a fast setup
     (small library, local disk) still sweeps after every apply.
     """

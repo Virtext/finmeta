@@ -10,10 +10,6 @@ no provider traffic (TMDb/fanart/OMDb/MDBList/Sonarr) at all.
 library (bounded pages, never one unbounded ``get_items``) and hands each
 page to the checks, flushing findings through an ``emit`` callback so a
 large library never accumulates its findings in memory.
-
-S10a implements SC1 (artwork), SC4 (duplicates) and SC7 (unmapped paths).
-SC3/SC6 (media streams, artwork resolution) arrive in S10b, SC2/SC5
-(metadata, missing episodes) in S10c with tier 2.
 """
 from __future__ import annotations
 
@@ -40,8 +36,7 @@ from finmeta.sources.tmdb import cached_details
 logger = logging.getLogger("finmeta.engine.scanner")
 
 # What the scan pass asks Jellyfin for. Deliberately NOT DEFAULT_ITEM_FIELDS:
-# widening that would make every other caller heavier (the 2026-10-30
-# pagination timeout is the warning). ImageTags/BackdropImageTags/
+# widening that would make every other caller heavier. ImageTags/BackdropImageTags/
 # ProductionYear/OfficialRating are not ItemFields values at all -- they are
 # always serialized on BaseItemDto, so asking for them would be invalid.
 # MediaSourceCount rather than MediaSources: SC4 needs the count, and
@@ -299,9 +294,9 @@ def _unread_nfo(item: Item, bases: Optional[Dict[str, Path]],
                 fields: Sequence[str]) -> Optional[str]:
     """Path of a movie's own Finmeta movie.nfo that already has one of
     ``fields`` Jellyfin lacks. Jellyfin never re-reads a locked item's NFO
-    (found 2026-11-28: 2799 of 2849 movies locked by our ``<lockdata>``), and
-    an unlocked one can miss it too (2026-11-29: re-read sent, never done), so
-    an apply that rewrites the same bytes cannot help -- re-reading can."""
+    (our ``<lockdata>`` locks nearly every movie), and an unlocked one can
+    miss it too, so an apply that rewrites the same bytes cannot help --
+    re-reading can."""
     if item.type != "Movie" or not bases or item.id not in bases:
         return None
     nfo = bases[item.id] / "movie.nfo"
@@ -422,10 +417,10 @@ def check_locked_series(
 ) -> List[Finding]:
     """A series Jellyfin has locked where Finmeta wrote the tvshow.nfo.
 
-    Before 2026-11-21 Finmeta's tvshow.nfo carried ``<lockdata>true``;
-    Jellyfin locks the series and every episode added after it, and a
-    locked episode never reads its NFO (name = series name, date = file
-    date). Removing the tag does not undo a lock Jellyfin already stored,
+    Older Finmeta tvshow.nfo files carried ``<lockdata>true``; Jellyfin
+    locks the series and every episode added after it, and a locked episode
+    never reads its NFO (name = series name, date = file date). Removing the
+    tag does not undo a lock Jellyfin already stored,
     hence the ``unlock_refresh`` fix. A lock with no Finmeta trace is left
     alone -- it may be the user's own.
     """
@@ -932,8 +927,7 @@ def _image_size(path: Path) -> Optional[Tuple[int, int]]:
 
 def _unidentified_artwork_is_external(findings: List[Finding], items: Sequence[Item]) -> List[Finding]:
     """Artwork findings on an item with no TMDb/IMDb/TVDb id can't be fixed by
-    an apply -- no source can be looked up (operator-reported 2026-11-18:
-    "fix" ran and the finding came back every scan). Point at the real fix."""
+    an apply -- no source can be looked up. Point at the real fix."""
     unidentified = {it.id for it in items
                     if not any((it.provider_ids or {}).get(k) for k in _USABLE_PROVIDERS)}
     for f in findings:
@@ -1072,7 +1066,7 @@ def _path_prefix(path: Optional[str]) -> str:
 def _page_streams(jf: Any, items: Sequence[Item], *, library: str
                   ) -> Optional[Dict[str, List[Dict[str, Any]]]]:
     """ONE batched stream request per page, movies only (shared by SC3 and
-    the S12d statistics). ``None`` when the request itself fails.
+    the statistics). ``None`` when the request itself fails.
 
     A series carries no streams of its own -- standing in its first episode
     costs one request per series, which is a tier-2 price, so TV items are
@@ -1114,13 +1108,13 @@ class ScanLibraryResult:
     items_scanned: int = 0
     findings: int = 0
     skipped_reason: Optional[str] = None
-    #: S12d: {breakdown: {label: count}} -- see accumulate_stats.
+    #: {breakdown: {label: count}} -- see accumulate_stats.
     stats: Dict[str, Dict[str, int]] = field(default_factory=dict)
 
 
 def accumulate_stats(stats: Dict[str, Dict[str, int]], item: Item,
                      streams: Optional[Sequence[Mapping[str, Any]]]) -> None:
-    """S12d: add one item to the per-library breakdowns.
+    """Add one item to the per-library breakdowns.
 
     resolution / dynamic_range / audio use the SAME default K9 format rules
     the overlay badges use, so a chart and a badge can never disagree. They
@@ -1163,7 +1157,7 @@ def scan_library(
     """Run the tier-1 checks over one library, flushing findings per page.
 
     A library with ``enabled: false`` is skipped entirely -- same rule the
-    apply path follows (S9d4c): Finmeta reports only on what it manages.
+    apply path follows: Finmeta reports only on what it manages.
     Pages are sorted by SortName so a page boundary means the same thing on
     every request.
 

@@ -211,7 +211,7 @@ class TestOverlayValuesWiring:
 
     def test_media_stream_objects_via_adapter(self):
         from finmeta.engine.badges import overlay_values
-        from finmeta.jellyfin_client.types import MediaStream
+        from types import SimpleNamespace as MediaStream  # any object with MediaStream-like attributes
         streams = [MediaStream(index=0, type="Video", width=3840, height=2160,
                                video_range_type="DOVI"),
                    MediaStream(index=1, type="Audio", codec="eac3", channels=6)]

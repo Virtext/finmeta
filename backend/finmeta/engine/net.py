@@ -2,18 +2,9 @@
 
 Every image Finmeta writes is downloaded TWICE: once while the plan is built
 (to hash it, so the diff can say create/update/unchanged) and once at apply
-time (to write it). The executor refuses to write when the two disagree --
-which is the right instinct, except that it was comparing one unverified
-download against another.
-
-Operator-reported 2026-11-06: a full run logged ~360 ``hash mismatch``
-warnings, i.e. ~360 backdrops/logos silently not written, every single run.
-Traced to a *plan-time* download that came back short: the same URL hashed
-identically in the Nov 4 and Nov 5 plans and on a re-fetch today, but
-differently in the Nov 6 plan -- so the plan recorded the hash of a
-truncated body and the apply could never match it. ``httpx`` returns what it
-got without complaint when a connection ends cleanly mid-body, so nothing
-upstream noticed.
+time (to write it). The executor refuses to write when the two disagree, so
+a truncated plan-time download would block that file on every run. ``httpx``
+returns a body cut short by a cleanly closed connection without complaint.
 
 ``fetch_bytes`` verifies the body instead of trusting it: the declared
 ``Content-Length`` must match, and an image must carry its own end-of-file
@@ -47,7 +38,7 @@ class FetchRefused(Exception):
 
     Unlike a transport/HTTP error -- a genuinely transient condition worth
     retrying -- a refusal from the hook (e.g. ``engine.candidate_ref``'s
-    host/path policy, audit 2026-11-11 "A1"/"B5") is a decision, not a
+    host/path policy, audit A1/B5) is a decision, not a
     failure: retrying the SAME URL would reach the SAME decision every
     time, so :func:`fetch_bytes` lets this propagate immediately instead of
     burning its retry budget on a doomed request. Subclass this (rather
@@ -108,19 +99,12 @@ def fetch_bytes(
 ) -> bytes:
     """GET ``url`` and return a verified-complete body.
 
-    ``on_response`` (2026-11-11, audit A1/B5): called with the raw response
-    immediately after the GET, before ``raise_for_status`` or the body is
-    read -- the hook a caller uses to re-validate the URL it actually landed
-    on (``resp.url``, after redirects) against an SSRF allowlist. Raising
-    :class:`FetchRefused` (or a subclass) propagates immediately without
-    being retried -- a policy rejection is not a transient failure, and
-    retrying the same URL would reach the same refusal every time. Any
-    OTHER exception from the hook is treated exactly like a transport/HTTP
-    error below (caught, retried). ``None`` (the default) means no extra
-    check, unchanged from before this parameter existed. Only
-    ``engine.candidate_ref`` passes one; this module stays provider-policy
-    agnostic -- it only needs to recognise :class:`FetchRefused`, not any
-    particular policy's exception type.
+    ``on_response`` (audit A1/B5): called with the raw response immediately
+    after the GET, before ``raise_for_status`` or the body is read -- where a
+    caller re-validates the URL it actually landed on (``resp.url``, after
+    redirects) against an SSRF allowlist. :class:`FetchRefused` (or a
+    subclass) propagates without retry; any other exception from the hook is
+    treated like a transport/HTTP error (retried). ``None``: no extra check.
 
     Raises the underlying ``httpx`` error on a transport/HTTP failure, or
     ``IncompleteDownload`` when every attempt came back short.

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-from typing import Dict, List
+from typing import List
 
 import httpx
 import pytest
@@ -18,7 +18,7 @@ import yaml
 
 from finmeta.api import AppContext, create_app
 from finmeta.config.models import Config, MovieLibrary, OverlaysConfig
-from finmeta.engine.plan import FileWrite, ItemPlan, WritePlan
+from finmeta.engine.plan import WritePlan
 from finmeta.jellyfin_client.client import JellyfinClient
 from fastapi.testclient import TestClient
 
@@ -260,7 +260,7 @@ def test_profile_style_translates_overlaystyledoc_shape():
 
 def test_no_profile_means_no_overlays_in_plan():
     """A library with a profile whose elements is [] gets no overlay poster."""
-    from finmeta.engine.plan_builder import _profile_overlay_names, build_plan
+    from finmeta.engine.plan_builder import _profile_overlay_names
     cfg = Config(
         dry_run=True, server={"url": "http://x:8096"},
         path_mappings=[{"jellyfin": "/media", "local": "/tmp/x"}],

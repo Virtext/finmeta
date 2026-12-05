@@ -3,12 +3,7 @@ import { PageHeader, Select, Card, CardBody, EmptyState } from '../ui';
 import { getConfig } from '../api';
 import PacksPanel from '../components/PacksPanel';
 
-// S14 (2026-11-09): first real top-level home for pack management -- it was
-// previously only reachable by opening a library's overlay profile in the
-// (legacy) Overlays tab. PacksPanel.tsx itself is unchanged behaviourally
-// (shared with that legacy tab, SPEC_S14_UI.md §4b); this page's only new
-// contribution is a profile picker, so pack activation no longer requires
-// first opening the style editor for that profile.
+// Top-level home for pack management: a profile picker around the shared PacksPanel.
 export function PacksPage(): React.ReactElement {
   const [profileNames, setProfileNames] = useState<string[]>([]);
   const [selected, setSelected] = useState<string>('');

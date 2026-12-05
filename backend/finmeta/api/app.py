@@ -60,16 +60,8 @@ _PUBLIC_EXACT_PATHS = frozenset({
 #: in) is the one public route with a variable path -- its own token
 #: (validated inside the route, constant-time, against a stored hash) is
 #: the gate instead of a session cookie. Matched structurally (exactly one
-#: opaque path segment after the fixed prefix) rather than by excluding the
-#: sibling management routes' names: audit 2026-11-11 "A3" found the
-#: previous version excluded "status"/"regenerate" by name but not
-#: "disable" (harmless today only because that route happens to have no
-#: trailing segment at all, `DELETE /api/webhooks/jellyfin`) -- a default
-#: that fails OPEN for any name someone forgets to add to the exclusion
-#: list. This version fails closed: a path has to look like exactly one
-#: token segment to be public at all, and even then one of the three
-#: reserved words below (matching a sibling route's own path segment,
-#: should one ever be added at this depth) still refuses it.
+#: opaque path segment after the fixed prefix) so it fails closed (audit A3);
+#: the reserved words below still refuse a sibling route's own segment.
 _WEBHOOK_TOKEN_RE = re.compile(r"^/api/webhooks/jellyfin/[^/]+$")
 _WEBHOOK_RESERVED_WORDS = frozenset({"status", "regenerate", "disable"})
 
@@ -85,7 +77,7 @@ def _is_public(path: str) -> bool:
     return False
 
 
-#: Sent on every response (CLAUDE.md §5 "Sikkerhets-headere"). The UI is
+#: Sent on every response. The UI is
 #: fully self-contained -- its own bundle, images as data: URIs, same-origin
 #: /api/proxy for everything remote -- so a strict CSP costs nothing here and
 #: removes the whole class of injected-remote-script bugs. 'unsafe-inline' is
@@ -185,12 +177,8 @@ def create_app(context: AppContext) -> FastAPI:
     app = FastAPI(
         title="Finmeta API", version=__version__, lifespan=lifespan,
         docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json",
-        # Audit 2026-11-11 "D10": FastAPI's Swagger-UI OAuth2 redirect
-        # helper, registered by default at /docs/oauth2-redirect -- the
-        # only route this app ever had outside /api, so the auth
-        # middleware above (gated on path.startswith("/api")) never saw
-        # it. There is no OAuth2 flow configured here and the route
-        # serves no data; None disables it from being registered at all.
+        # Audit D10: no OAuth2 flow here, and Swagger's /docs/oauth2-redirect
+        # would be the only route outside /api (so outside the auth gate).
         swagger_ui_oauth2_redirect_url=None,
     )
     app.state.context = context

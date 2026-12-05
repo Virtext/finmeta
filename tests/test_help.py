@@ -2,11 +2,34 @@
 from fastapi.testclient import TestClient
 
 from finmeta.api import AppContext, create_app
-from finmeta.api.help import (
-    iter_config_fields, config_fields_missing_help, providers_missing_help,
-    features_missing_help, build_help, config_help,
-)
+from finmeta.api.help import FEATURES, iter_config_fields, build_help, config_help
 from finmeta.config.models import Config
+
+
+def config_fields_missing_help(model_cls: type = Config) -> list:
+    """Dotted paths of config fields that lack long help text."""
+    missing = []
+    for path, info in iter_config_fields(model_cls):
+        extra = info.json_schema_extra or {}
+        if not (extra.get("help") or "").strip():
+            missing.append(path)
+    return missing
+
+
+def providers_missing_help() -> list:
+    """Provider names that lack short/long help, from the real provider
+    registry (``providers.provider_help_entries``) that ``build_help`` merges in."""
+    from finmeta.providers import provider_help_entries
+    missing = []
+    for name, prov in provider_help_entries().items():
+        if not (prov.get("short") or "").strip() or not (prov.get("long") or "").strip():
+            missing.append(name)
+    return missing
+
+
+def features_missing_help() -> list:
+    return [k for k, v in FEATURES.items()
+            if not (v.get("short") or "").strip() or not (v.get("long") or "").strip()]
 
 
 def test_every_config_field_has_help():

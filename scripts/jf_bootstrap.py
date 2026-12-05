@@ -24,7 +24,7 @@ BACKEND = ROOT / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-from finmeta.jellyfin_client.bootstrap import BootstrapJellyfinClient  # noqa: E402
+from jf_bootstrap_lib import BootstrapJellyfinClient  # noqa: E402
 
 DEFAULT_URL = os.environ.get("JF_TEST_URL", "http://192.168.1.10:8097")
 CREDS_PATH = ROOT / ".jf-test" / "creds.json"

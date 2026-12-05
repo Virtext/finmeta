@@ -32,16 +32,10 @@ class MatchContext:
     #: K9 detection result for this category (the winning rule dict or None).
     k9_result: Optional[Dict[str, Any]] = None
     #: ALL available K9 results at once, keyed by Finmeta overlay ELEMENT name
-    #: -- "resolution"/"hdr"/"audio" -- NOT the raw K9 rule-category name
-    #: ("dynamic_range" for hdr; see plan_builder.py's/routes_settings.py's
-    #: own `k9m = {"resolution": ..., "hdr": det.get("dynamic_range"), ...}`
-    #: construction, which is what callers actually pass as all_k9m). A
-    #: pack's `components` list must use this element vocabulary, not the K9
-    #: category vocabulary, or the hdr component silently never resolves
-    #: (hit this for real: pete2583's first pack.yml declared `dynamic_range`
-    #: and every HDR/DV item silently misclassified as SDR). For
-    #: format_rule_combo, which needs more than one category's result. Every
-    #: other matcher ignores this and uses the singular k9_result above.
+    #: ("resolution"/"hdr"/"audio"), NOT the K9 category name ("dynamic_range"
+    #: for hdr) -- a pack's `components` must use the element vocabulary or the
+    #: hdr component never resolves. Only format_rule_combo uses this; every
+    #: other matcher uses the singular k9_result above.
     k9_results: Optional[Mapping[str, Dict[str, Any]]] = None
     #: The item's filename (basename without extension), for filename_regex.
     filename: str = ""
@@ -102,7 +96,7 @@ def match_format_rule(cat_def: CategoryDef, ctx: MatchContext) -> Optional[List[
 # ---------------------------------------------------------------------------
 # format_rule_combo matcher -- resolution + dynamic_range + audio, all from
 # real K9 detection (never filename guessing), into ONE badge image per
-# combination (SPEC follow-up: pete2583-style combined overlay packs).
+# combination (combined overlay packs).
 # ---------------------------------------------------------------------------
 
 #: K9 dynamic_range rule key -> this matcher's own bucket vocabulary. Every
@@ -184,16 +178,10 @@ def match_filename_regex(cat_def: CategoryDef, ctx: MatchContext) -> Optional[Li
 
     * ``filename_regex: {key: pattern, ...}`` -- one independent pattern PER
       key, tried in declaration order; the first key whose own pattern
-      matches wins. This is the shape real Kometa/jmxd-style media_info.yml
-      sources use (each badge has its own regex, not a shared alternation),
-      and what ``kometa_import.to_pack`` actually emits -- without this, no
-      category using this shape (real-world imports almost always do) could
-      ever match anything, imported pack or not (found 2026-10-22 against an
-      operator-imported pack where resolution worked but every
-      filename_regex category silently never matched).
+      matches wins. This is the shape Kometa/jmxd-style media_info.yml
+      sources use and what ``kometa_import.to_pack`` emits.
     * ``regex: pattern`` with a single ``(?P<key>...)`` named group (or the
-      first capture group) -- the original, still-supported shape for a
-      hand-written pack.yml.
+      first capture group) -- for a hand-written pack.yml.
 
     Returns ``[key]`` on match, None otherwise.
     """

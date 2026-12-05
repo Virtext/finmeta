@@ -1,11 +1,10 @@
-"""S9d4c Fase A step 3: GET /api/libraries/{name}/items carries the per-library
+"""S9d4c Fase A step 3: GET /api/libraries/{name}/items/light carries the per-library
 status (enabled, overlay_profile, overlay_element_count) the UI needs for the
 home status line ("Library disabled" / "Overlays: <profile> (N elements)" /
 "Overlays: none") and the plan-row overlay labels ("with overlay (<profile>)"
 / "no overlay"). These are derived straight from ctx.config via the same
 _profile_overlay_names helper plan_builder itself uses (single source of
-truth, S9d4c step 2b) -- independent of whatever the (here: faked) plan
-builder returns.
+truth, S9d4c step 2b) -- independent of what Jellyfin (here: faked) returns.
 """
 from __future__ import annotations
 
@@ -19,6 +18,16 @@ def _fake_plan(cfg, jf, tmdb, sources, library=None, item_id=None, config_dir=No
     return WritePlan(items=[])
 
 
+class _NoLibJf:
+    """The status fields come from config; this Jellyfin just has no such library."""
+
+    def get_library(self, name):
+        return None
+
+    def close(self):
+        pass
+
+
 def _ctx(tmp_path, monkeypatch, config_yaml: str) -> AppContext:
     monkeypatch.setenv("JELLYFIN_API_KEY", "fake-key")
     monkeypatch.setenv("TMDB_KEY", "fake-tmdb-key")
@@ -27,11 +36,13 @@ def _ctx(tmp_path, monkeypatch, config_yaml: str) -> AppContext:
     cfg_dir.mkdir()
     cfg_file = cfg_dir / "config.yml"
     cfg_file.write_text(config_yaml)
-    return AppContext(
+    ctx = AppContext(
         str(cfg_file), config_dir=str(cfg_dir),
         db_path=str(cfg_dir / "jobs.db"), overrides_path=str(cfg_dir / "overrides.db"),
         plan_builder=_fake_plan,
     )
+    ctx.make_jellyfin = lambda cfg=None: _NoLibJf()
+    return ctx
 
 
 def test_enabled_library_with_profile_reports_status(tmp_path, monkeypatch):
@@ -51,7 +62,7 @@ overlays:
       elements: [resolution, hdr, audio]
 """)
     with TestClient(create_app(ctx)) as client:
-        r = client.get("/api/libraries/Movies/items")
+        r = client.get("/api/libraries/Movies/items/light")
     assert r.status_code == 200
     body = r.json()
     assert body["enabled"] is True
@@ -76,7 +87,7 @@ overlays:
       elements: [resolution]
 """)
     with TestClient(create_app(ctx)) as client:
-        r = client.get("/api/libraries/Anime/items")
+        r = client.get("/api/libraries/Anime/items/light")
     assert r.status_code == 200
     body = r.json()
     assert body["enabled"] is False
@@ -98,7 +109,7 @@ libraries:
     enabled: true
 """)
     with TestClient(create_app(ctx)) as client:
-        r = client.get("/api/libraries/Movies/items")
+        r = client.get("/api/libraries/Movies/items/light")
     assert r.status_code == 200
     body = r.json()
     assert body["enabled"] is True
@@ -122,7 +133,7 @@ libraries:
     overlays: [resolution, rating]
 """)
     with TestClient(create_app(ctx)) as client:
-        r = client.get("/api/libraries/Movies/items")
+        r = client.get("/api/libraries/Movies/items/light")
     assert r.status_code == 200
     body = r.json()
     assert body["overlay_profile"] == "Movies-auto"

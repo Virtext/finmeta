@@ -353,3 +353,37 @@ def test_build_plan_full_scope_runs_chart_presets():
                     if a.kind == "collection" and a.name == "Top 50 Popular Movies"]
     assert len(sync_actions) == 1
     assert sync_actions[0].add_ids == ["m1"]
+
+
+# ---------------------------------------------------------------------------
+# Audit 2026-12-05 #1: a TMDb outage must not empty/delete preset collections
+# ---------------------------------------------------------------------------
+
+def _tmdb_down():
+    tmdb = MagicMock()
+    tmdb.movie_details.side_effect = RuntimeError("HTTP 503")
+    tmdb.tv_details.side_effect = RuntimeError("HTTP 503")
+    tmdb.movie_keywords.side_effect = RuntimeError("HTTP 503")
+    return tmdb
+
+
+class TestTmdbOutageLeavesCollectionsAlone:
+    def test_chart_preset_not_synced_when_details_fail(self):
+        cfg = _preset_cfg(["highest_rated_movies", "top_popular_movies"])
+        actions = _build_api_actions(cfg, [_plan_item(1, "m1")], tmdb=_tmdb_down(), language="en")
+        assert actions == []
+
+    @patch("finmeta.engine.plan_builder.is_holiday_active_now", return_value=True)
+    def test_seasonal_not_synced_when_details_fail(self, _active):
+        cfg = _preset_cfg(["adaptive_seasonal"])
+        actions = _build_api_actions(cfg, [_plan_item(1, "m1")], tmdb=_tmdb_down(), language="en")
+        assert [a for a in actions if a.action == "sync"] == []
+
+    @patch("finmeta.engine.plan_builder.is_holiday_active_now", return_value=True)
+    def test_keyword_holiday_not_synced_when_keywords_fail(self, _active):
+        cfg = _preset_cfg(["adaptive_seasonal"])
+        tmdb = _tmdb_with({1: {}})
+        tmdb.movie_keywords.side_effect = RuntimeError("HTTP 503")
+        actions = _build_api_actions(cfg, [_plan_item(1, "m1")], tmdb=tmdb, language="en")
+        keyword_labels = {h.label for h in SEASONAL_CALENDAR if h.match == "keyword"}
+        assert keyword_labels and not keyword_labels & {a.name for a in actions}

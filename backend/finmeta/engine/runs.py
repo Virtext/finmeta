@@ -34,14 +34,12 @@ class RunFile(BaseModel):
     """One file the run created or overwrote."""
 
     path: str                                  # absolute local path
-    status: str                                # "create" | "overwrite" | "delete" (S9g3)
+    status: str                                # "create" | "overwrite" | "delete"
     backup_relpath: Optional[str] = None       # under backups/<run_id>/
-    #: SHA-256 of the bytes THIS run actually wrote to ``path`` (audit
-    #: 2026-11-11 "B3"). ``None`` for older manifests written before this
-    #: field existed -- ``undo`` then falls back to its previous
-    #: unconditional behaviour for that entry, same as always.
+    #: SHA-256 of the bytes THIS run actually wrote to ``path`` (audit B3).
+    #: ``None`` in older manifests; ``undo`` then skips the content check.
     content_sha256: Optional[str] = None
-    #: Artwork only (2026-12-04): the FileWrite kind and the clean base it was
+    #: Artwork only: the FileWrite kind and the clean base it was
     #: rendered from (plan meta lock_ref/lock_sha256), so a poster that ends up
     #: with two overlay layers can be traced to the base that fed it.
     kind: Optional[str] = None
@@ -50,7 +48,7 @@ class RunFile(BaseModel):
 
 
 # Every manifest entry of a pruned run dir is appended here first, so the
-# write history (and created_by_finmeta) survives keep_runs (2026-12-04).
+# write history (and created_by_finmeta) survives keep_runs.
 HISTORY_FILE = "history.jsonl"
 
 
@@ -73,17 +71,11 @@ class UndoResult:
     deleted: List[str] = field(default_factory=list)
     #: Paths left untouched because their current on-disk content matches
     #: neither what this run wrote nor (for an "overwrite") the backed-up
-    #: original -- something ELSE changed them since (audit 2026-11-11
-    #: "B3": undoing run N after run N+1, or after the operator/Jellyfin/
-    #: Radarr replaced the file by hand, used to silently clobber whatever
-    #: was there with no warning). Pass ``force=True`` to undo() to revert
-    #: these anyway.
+    #: original -- something ELSE changed them since (audit B3). Pass
+    #: ``force=True`` to undo() to revert these anyway.
     skipped: List[str] = field(default_factory=list)
-    #: Set when there was no manifest to read at all and this is a
-    #: best-effort reconstruction from the raw backup tree instead (audit
-    #: 2026-11-11 "B2") -- every "create"d file is unrecoverable in that
-    #: case (nothing records which paths those were), named here so the
-    #: caller can say so rather than silently claiming a complete undo.
+    #: Set when there was no manifest and this is a best-effort reconstruction
+    #: from the backup tree (audit B2): "create"d files are unrecoverable then.
     incomplete: bool = False
     unrecoverable_note: Optional[str] = None
 
@@ -93,7 +85,11 @@ class UndoResult:
 def _relpath(path: Path, config_dir: Path) -> str:
     """Filesystem-relative path from the config dir\u2019s parent to ``path``."""
     root = Path(config_dir).resolve().parent
-    return os.path.relpath(str(Path(path).resolve()), start=str(root))
+    rel = os.path.relpath(str(Path(path).resolve()), start=str(root))
+    if rel == ".." or rel.startswith(".." + os.sep):
+        # Media outside the config dir's parent: "../x" would escape backups/<run_id>/.
+        rel = os.path.relpath(str(Path(path).resolve()), start=os.sep)
+    return rel
 
 
 def _abs_from_rel(rel: str, config_dir: Path) -> Path:
@@ -126,7 +122,7 @@ def backup(run_id: str, path: Path, *, config_dir: Path = DEFAULT_CONFIG_DIR) ->
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(p, dest)
     # On disk before the caller overwrites the original: after a power cut the
-    # backup is the only copy left (audit 2026-12-04).
+    # backup is the only copy left.
     from finmeta.api.atomic import fsync_path  # lazy: finmeta.api imports the engine
     fsync_path(dest)
     return rel
@@ -160,13 +156,8 @@ def run_epoch(run_id: str) -> float:
     file's mtime -- so mtime says when the backed-up content was written,
     not which run saved it, and the two can disagree.
 
-    Public (audit 2026-11-11, "B1"): ``engine.trash.sweep_to_trash`` used to
-    order the SAME backup copies by ``st_mtime`` instead -- exactly the
-    mistake this function's docstring already warned against -- so it could
-    disagree with :func:`find_original_backup` about which copy is oldest
-    and move the true pre-Finmeta original to trash (and eventually purge
-    it) while a later, already-overlaid copy survived. One ordering
-    function, used by both.
+    Public (audit B1) so ``engine.trash`` and :func:`find_original_backup`
+    agree on which backup is oldest.
     """
     parts = run_id.split("-")
     if len(parts) >= 3 and parts[0] == "run":
@@ -193,8 +184,7 @@ def _first_touch_index(config_dir: Path) -> dict:
     poster, and re-reading every manifest each time would be quadratic.
 
     Best-effort by design: a missing/malformed manifest is skipped, and an
-    empty index simply means ``find_original_backup`` behaves exactly as it
-    did before this index existed.
+    empty index means ``find_original_backup`` falls back to oldest-backup.
     """
     runs_dir = Path(config_dir) / "runs"
     if not runs_dir.is_dir():
@@ -290,31 +280,16 @@ def find_original_backup(
     """Return the OLDEST backup of ``target_path`` across all runs -- the
     pre-Finmeta original (override O7).
 
-    Every apply that overwrites an existing file backs it up first (whatever
-    is on disk at that moment), so after the FIRST apply, every LATER backup
-    is of Finmeta's own prior output, not the true original. The only backup
-    that is ever the true pre-Finmeta original is the very first one ever
-    made for this path. This function used to be named ``find_latest_backup``
-    and returned the most RECENT backup instead -- which silently composited
-    new badges on top of old ones on every second-or-later apply, a real O7
-    violation (reported by the operator, confirmed by tracing a real
-    repeated-apply session: run N's backup is run N-1's already-overlaid
-    output). Returns ``None`` when no run has backed this path up yet (the
-    on-disk file, if any, IS the original).
+    Every apply that overwrites an existing file backs it up first, so after
+    the first apply every later backup is Finmeta's own (overlaid) output;
+    only the very first backup is the true original. Returns ``None`` when no
+    run has backed this path up yet (the on-disk file, if any, IS the original).
 
-    **"Oldest backup" is only the original when the file predates Finmeta**
-    (fixed 2026-11-06, operator-reported, confirmed on a real movie poster):
-    ``backup()`` copies nothing when the file does not exist yet, so a path
-    Finmeta CREATED itself gets no backup on its first apply -- and the
-    oldest backup that eventually exists is the one the SECOND apply made,
-    i.e. a copy of the first apply's own overlaid output. Compositing onto
-    that stacks old badges under new ones, exactly the bug the oldest-backup
-    rule was introduced to prevent. Movie libraries hit this as the normal
-    case: Radarr writes ``folder.jpg``, never ``poster.jpg``, so Finmeta
-    creates every ``poster.jpg`` itself. ``created_by_finmeta`` (the run
-    manifests' own ``status`` field) detects it, and ``None`` here sends the
-    caller back to the freshly resolved candidate -- which is the correct
-    original for such a path.
+    That only holds when the file predates Finmeta: a path Finmeta CREATED
+    (e.g. ``poster.jpg`` next to Radarr's ``folder.jpg``) gets no backup on its
+    first apply, so its oldest backup is already overlaid. ``created_by_finmeta``
+    detects that case, and ``None`` here sends the caller back to the freshly
+    resolved candidate.
     """
     base = Path(config_dir) / "backups"
     if not base.is_dir():
@@ -336,21 +311,13 @@ def find_original_backup(
 
 
 def _undo_from_backups_only(run_id: str, *, config_dir: Path) -> UndoResult:
-    """Best-effort undo with NO manifest to read (audit 2026-11-11 "B2").
+    """Best-effort undo with NO manifest to read (audit B2).
 
-    ``apply_plan`` now persists the manifest after every file it writes
-    (see ``engine.executor``), so this path is only reached when a run
-    crashed before its FIRST write ever completed -- a far narrower window
-    than before that fix, but not zero (the process could still die
-    between ``start_run`` and the first ``record()`` call).
-
-    ``backup()`` only ever copies a file that already existed (an
-    "overwrite" write) -- a "create" write has no backup at all, by
-    construction -- so every file found under ``backups/<run_id>/`` can be
-    safely restored as an overwrite. What CANNOT be recovered this way is
-    which paths the run *created*: nothing on disk records that without
-    the manifest, so those are left in place and ``incomplete`` is set so
-    the caller can say so rather than claiming a complete undo.
+    Only reached when a run crashed before its first manifest write.
+    ``backup()`` only copies a file that already existed, so everything under
+    ``backups/<run_id>/`` can be restored as an overwrite. Which paths the run
+    *created* is unknown without the manifest: those are left in place and
+    ``incomplete`` is set so the caller can say so.
     """
     bdir = _backups_dir(run_id, config_dir)
     result = UndoResult(incomplete=True)
@@ -374,6 +341,24 @@ def _undo_from_backups_only(run_id: str, *, config_dir: Path) -> UndoResult:
     return result
 
 
+def _manifest_from_history(run_id: str, config_dir: Path) -> Optional[Manifest]:
+    """Rebuild a pruned run's manifest from ``runs/history.jsonl`` (None if absent)."""
+    hist = Path(config_dir) / "runs" / HISTORY_FILE
+    files: List[RunFile] = []
+    try:
+        with hist.open() as fh:
+            for line in fh:
+                try:
+                    e = json.loads(line)
+                    if e.get("run_id") == run_id:
+                        files.append(RunFile.model_validate(e))
+                except Exception:  # noqa: BLE001 -- one bad line must not block undo
+                    logger.debug("history.jsonl: skipped a bad line", exc_info=True)
+    except OSError:
+        return None
+    return Manifest(run_id=run_id, files=files) if files else None
+
+
 def _sha256_file(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
@@ -387,21 +372,13 @@ def undo(run_id: str, *, config_dir: Path = DEFAULT_CONFIG_DIR,
     and what was deleted. Idempotent: a second call restores the same bytes
     and deletes nothing new.
 
-    Content-checked (audit 2026-11-11 "B3"): a manifest entry records no
-    more than a path and a status, with no way to tell whether the file at
-    that path is still what THIS run left there. Undoing run N after run
-    N+1 overwrote the same path, or after the operator/Jellyfin/Radarr
-    replaced the file by hand, used to silently clobber whatever was there
-    with no warning. Before touching a path, the current on-disk content is
-    compared against ``RunFile.content_sha256`` (what this run wrote) and,
-    for an "overwrite", also against the backup's own hash (so re-running
-    undo after a PRIOR successful undo -- the file now holds the ORIGINAL,
-    not what this run wrote -- still counts as "this run's own territory",
-    preserving idempotency). A path matching neither is left alone and
-    named in ``UndoResult.skipped`` instead of being touched. Older
-    manifests with no recorded hash (``content_sha256 is None``) skip this
-    check entirely, same as before this fix. ``force=True`` reverts
-    unconditionally, bypassing the check.
+    Content-checked (audit B3): before touching a path, the current on-disk
+    content is compared against ``RunFile.content_sha256`` (what this run
+    wrote) and, for an "overwrite", also against the backup's own hash (so a
+    repeat undo stays idempotent). A path matching neither was changed by
+    someone else since; it is left alone and named in ``UndoResult.skipped``.
+    Manifests with no recorded hash skip this check. ``force=True`` reverts
+    unconditionally.
 
     Falls back to :func:`_undo_from_backups_only` (``UndoResult.incomplete
     = True``) when there is no manifest at all, instead of raising -- see
@@ -411,7 +388,10 @@ def undo(run_id: str, *, config_dir: Path = DEFAULT_CONFIG_DIR,
     try:
         manifest = load_manifest(run_id, config_dir=config_dir)
     except FileNotFoundError:
-        return _undo_from_backups_only(run_id, config_dir=config_dir)
+        # A pruned run's entries live on in history.jsonl, content hashes included.
+        manifest = _manifest_from_history(run_id, config_dir)
+        if manifest is None:
+            return _undo_from_backups_only(run_id, config_dir=config_dir)
     bdir = _backups_dir(run_id, config_dir)
     result = UndoResult()
     for entry in manifest.files:
@@ -439,22 +419,17 @@ def undo(run_id: str, *, config_dir: Path = DEFAULT_CONFIG_DIR,
             target.unlink()
             result.deleted.append(entry.path)
         elif entry.status == "delete":
-            # S9g3: a Coming Soon placeholder this run removed because the
-            # real file had already arrived -- nothing to restore here
-            # (resurrecting a stale placeholder over real content would be
-            # wrong), so this is an intentional no-op.
+            # A removed placeholder: nothing to restore (resurrecting it over
+            # real content would be wrong), so this is an intentional no-op.
             pass
     return result
 
 
 def _plan_epoch(p: Path) -> float:
     """Epoch embedded in a plan filename -- the second ``-``-separated
-    token, always the epoch whether the name is the legacy
-    ``plan-<epoch>.json`` (``cli/main.py``, and ``api/run_service.py``
-    before audit 2026-11-11 "D12") or the current ``plan-<epoch>-<hex>.
-    json`` (``api/run_service.py`` since D12, reusing its run's own
-    ``<epoch>-<hex>`` suffix so two runs in the same second can't
-    collide). A name matching neither sorts LAST, same convention as
+    token, in both ``plan-<epoch>.json`` (legacy, CLI) and
+    ``plan-<epoch>-<hex>.json`` (run_service, so two runs in the same second
+    can't collide). A name matching neither sorts LAST, same convention as
     :func:`run_epoch`."""
     try:
         return float(p.stem.split("-")[1])
@@ -464,30 +439,18 @@ def _plan_epoch(p: Path) -> float:
 
 def prune_runs_dir(config_dir: Path = DEFAULT_CONFIG_DIR, keep: int = 50) -> int:
     """Delete plan files and run dirs beyond the newest ``keep`` of each
-    (audit 2026-11-11 "C1").
+    (audit C1).
 
-    ``config/runs/`` holds two artifact kinds that both only ever
-    accumulate: ``plan-<epoch>.json`` files (one per ``finmeta plan``, read
-    by ``engine.overlay._live_overlay_digests`` to decide which rendered
-    posters the overlay cache still needs) and ``run-<epoch>-<hex>/
-    manifest.json`` dirs (one per apply, read by :func:`undo`). Left
-    unpruned, this is the actual root cause of the overlay cache's
-    unbounded growth: a cache entry survives as long as ANY plan file still
-    references it, and no plan file was ever deleted.
+    Both only ever accumulate in ``config/runs/``: ``plan-<epoch>.json`` files
+    (which keep overlay-cache entries alive via
+    ``engine.overlay._live_overlay_digests``) and ``run-<epoch>-<hex>/``
+    manifest dirs (read by :func:`undo`). Each kind is pruned independently,
+    with no trash grace period; a name not matching the real pattern sorts as
+    newest (never pruned), same convention as :func:`run_epoch`.
 
-    Each kind is pruned independently, newest ``keep`` survive and
-    everything older is deleted outright -- no trash/retention-days grace
-    period, unlike ``engine.trash`` (these aren't originals anyone needs to
-    recover; they're plan/manifest bookkeeping). Ordered the same way the
-    rest of this module orders runs: a name that doesn't match the real
-    ``plan-<epoch>.json`` / ``run-<epoch>-<hex>`` pattern sorts as newest
-    (never pruned), same convention as :func:`run_epoch`.
-
-    Pruning a run dir only affects :func:`undo` for that one run -- it
-    falls back to :func:`_undo_from_backups_only`, which already handles
-    "no manifest" -- and never touches ``config/backups/``, which has its
-    own independent retention (``engine.trash``, keyed on supersession and
-    age, not on this).
+    A pruned run dir only makes :func:`undo` fall back to
+    :func:`_undo_from_backups_only`; ``config/backups/`` has its own
+    retention (``engine.trash``).
 
     ``keep <= 0`` disables pruning for both (same convention as
     ``backup_retention_days``). Best-effort per entry, like

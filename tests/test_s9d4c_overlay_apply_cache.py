@@ -24,6 +24,7 @@ from unittest.mock import MagicMock
 
 from PIL import Image
 
+from _overlay_helpers import text_render
 from finmeta.config.models import (
     Config, LocalSource, Metadata, MovieArtwork, MovieLibrary, OverlaysConfig, OverlayStyle,
     PathMapping, ServerConfig, SourcesConfig,
@@ -31,12 +32,12 @@ from finmeta.config.models import (
 from finmeta.engine.executor import apply_plan
 from finmeta.engine.matching import MatchResult
 from finmeta.engine.overlay import (
-    TextBadge, overlay_file_write, read_overlay_cache,
+    overlay_file_write, read_overlay_cache,
 )
 from finmeta.engine.plan import WritePlan
 from finmeta.engine.plan_builder import _build_movie_plan
 from finmeta.jellyfin_client.mappings import PathMapper
-from finmeta.jellyfin_client.types import Item, MediaStream
+from finmeta.jellyfin_client.types import Item
 
 
 def _poster_bytes(color=(10, 20, 30)) -> bytes:
@@ -50,7 +51,7 @@ def test_overlay_cache_round_trip(tmp_path):
     fw = overlay_file_write(
         target_path=tmp_path / "poster.jpg",
         candidate_bytes=_poster_bytes(), candidate_ref="/src/poster.jpg",
-        badges=[TextBadge(text="1080p")], style=OverlayStyle(),
+        render_fn=text_render("1080p"),
         config_dir=tmp_path / "config",
     )
     cached = read_overlay_cache(fw.content_sha256, config_dir=tmp_path / "config")
@@ -64,17 +65,14 @@ def test_overlay_cache_miss_without_config_dir():
     fw = overlay_file_write(
         target_path=Path("/x/poster.jpg"),
         candidate_bytes=_poster_bytes(), candidate_ref="/src/poster.jpg",
-        badges=[TextBadge(text="1080p")], style=OverlayStyle(),
+        render_fn=text_render("1080p"),
         config_dir=None,
     )
     assert read_overlay_cache(fw.content_sha256, config_dir=None) is None
 
 
 class _FakeJfStreams:
-    """Minimal jf for _build_movie_plan: MediaStreams only."""
-
-    def get_media_streams(self, item_id):
-        return [MediaStream(index=0, type="Video", width=1920, height=1080)]
+    """Minimal jf for _build_movie_plan: no MediaStreams (get_item_media_streams_raw absent)."""
 
 
 def test_overlay_apply_writes_the_exact_overlaid_bytes_plan_hashed(tmp_path):

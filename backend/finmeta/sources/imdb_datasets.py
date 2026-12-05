@@ -23,10 +23,6 @@ DEFAULT_DATASET_URL = "https://datasets.imdbws.com/title.ratings.tsv.gz"
 TTL = 24 * 3600  # 24 hours
 
 
-class ImdbDatasetsError(RuntimeError):
-    """Raised for an unexpected IMDb-dataset failure."""
-
-
 def _parse_float(value: Any) -> Optional[float]:
     if value is None:
         return None
@@ -161,4 +157,4 @@ class ImdbDatasetsClient:
         self.close()
 
 
-__all__ = ["ImdbDatasetsClient", "ImdbDatasetsError", "DEFAULT_DATASET_URL"]
+__all__ = ["ImdbDatasetsClient", "DEFAULT_DATASET_URL"]

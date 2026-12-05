@@ -21,7 +21,7 @@ _NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 #: format_rule keys for a scaffolded pack's categories -- exactly K9's own
 #: vocabulary (engine/format_rules.py's DEFAULT_FORMAT_RULES `image` fields),
 #: so a scaffolded pack.yml resolves with zero further edits once the
-#: operator drops matching PNGs in. See docs/BADGE_PACKS.md.
+#: user drops matching PNGs in. See docs/BADGE_PACKS.md.
 _SCAFFOLD_CATEGORIES = {
     "resolution": ["res_4k", "res_1080p", "res_720p", "res_576p", "res_480p"],
     "dynamic_range": ["dv_hdr_plus", "dv_hdr", "dv", "hdr10plus", "hdr10", "hlg"],
@@ -42,12 +42,8 @@ def list_packs(ctx: AppContext = Depends(get_ctx)):
     Each pack reports its categories, expected keys, and which images are
     missing on disk. Invalid packs appear with ``valid: false`` and an error.
 
-    ``packs_dir`` is the real resolved absolute path (``ctx.config_dir``) --
-    the UI used to tell operators to drop files in a bare relative
-    "assets/packs/<name>/", which reads as a path inside the app itself,
-    not the folder they actually bind-mounted into the container (operator
-    feedback: this should point at the Docker-mounted config folder, not a
-    generic "assets").
+    ``packs_dir`` is the real resolved absolute path (``ctx.config_dir``), so
+    the UI can name the bind-mounted config folder, not a relative path.
     """
     packs = load_packs(ctx.config_dir)
     return {"packs": [p.model_dump() for p in packs],
@@ -59,7 +55,7 @@ def scaffold_pack(req: ScaffoldPackReq, ctx: AppContext = Depends(get_ctx)):
     """Create a new pack.yml pre-filled with K9's own format_rule keys for
     the requested categories, plus empty images/<category>/ directories.
 
-    No image files are written -- the operator drops their own PNGs in
+    No image files are written -- the user drops their own PNGs in
     afterwards (GET /api/packs then reports exactly which keys are still
     missing, same as any other pack). This is the only thing a hand-made
     pack needs to get right to resolve automatically; see docs/BADGE_PACKS.md.

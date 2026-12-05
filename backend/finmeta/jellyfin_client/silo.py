@@ -1,6 +1,6 @@
 """Silo (level A): read via its Jellyfin-compat port, real paths + refresh via /api/v2.
 
-Measured 2026-12-02 (docs/SERVER_CAPABILITIES.md): Silo's Jellyfin-compat API
+Per docs/SERVER_CAPABILITIES.md: Silo's Jellyfin-compat API
 serves items, streams and images, but its paths are synthetic (``/silo/10.mkv``)
 and every write (images, item update, collections, refresh) is 404/405. One
 ``sa_`` API key works on both ports, so ``token`` is shared.
@@ -22,14 +22,14 @@ logger = logging.getLogger(__name__)
 
 # Silo's /api/v2 is pre-release ("APIs ... may change"). GET /api/v2/system/info (no auth)
 # reports api_major and a digest of the whole contract. Another major is refused; another
-# digest is only logged, since every Silo build changes it (measured 2026-12-03).
+# digest is only logged, since every Silo build changes it.
 SILO_API_MAJOR = 2
 SILO_TESTED_CONTRACTS = {
     # server_version cf67b46d, 2026-12-03 -- the build docs/SERVER_CAPABILITIES.md describes
     "fb59f0762a44a0653911500434a04f740ce9668cf3c7599bc4ce25d415449444",
 }
-# Silo rate-limits /api/v2 with 429 + Retry-After; a TV apply (one file listing per
-# series) hit it on 2026-12-03. Wait it out this many times, each wait capped.
+# Silo rate-limits /api/v2 with 429 + Retry-After (a TV apply lists files per
+# series). Wait it out this many times, each wait capped.
 _RATE_LIMIT_RETRIES = 5
 _RATE_LIMIT_MAX_WAIT = 30.0
 
@@ -60,7 +60,7 @@ class SiloClient(JellyfinClient):
             base_url=str(api_url).rstrip("/") + "/api/v2", timeout=timeout, verify=verify_ssl,
             headers={"Authorization": f"Bearer {token}"} if token else {})
         # "movie"/"series" -> tmdb id -> catalog entry. Silo picks the id source itself:
-        # a series can be series-tvdb-81189 though it has a tmdb id (2026-12-02).
+        # a series can be series-tvdb-81189 though it has a tmdb id.
         self._catalog: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self._series_files: Dict[str, List[Dict[str, Any]]] = {}  # series content_id -> files
         self._refresh_ids: Dict[str, str] = {}                # season/episode id -> series content_id
@@ -184,7 +184,7 @@ class SiloClient(JellyfinClient):
         if kind in ("Season", "Episode"):
             self._fix_child(d)
             return
-        # A series can come with only Tvdb/Imdb ids (2026-12-05): TMDb first, then those.
+        # A series can come with only Tvdb/Imdb ids: TMDb first, then those.
         pids = {k.lower(): str(v) for k, v in (d.get("ProviderIds") or {}).items() if v}
         keys = [f"{src}:{pids[src]}" for src in ("tmdb", "tvdb", "imdb") if src in pids]
         if kind not in ("Movie", "Series") or not keys:
@@ -235,12 +235,12 @@ class SiloClient(JellyfinClient):
     def pin_local_images(self, item_id: str, files: Dict[str, str]) -> int:
         """Make the sidecars Finmeta wrote (image type -> file name) the item's current images.
 
-        Silo can keep a provider image current over a fresh local one (2026-12-04: a TVDB
-        poster stayed while the new poster.jpg was listed), so the overlay never showed. A
-        type whose current image is already local is left alone: Silo follows that file.
+        Silo can keep a provider image current over a fresh local one, so the
+        overlay never showed. A type whose current image is already local is
+        left alone: Silo follows that file.
         Returns how many images were pinned."""
         _, cid = self._content_id(item_id)
-        # shortcut: first page only; Silo lists local images first (2026-12-04). Page if
+        # shortcut: first page only; Silo lists local images first. Page if
         # a pin is ever missed on an item with more than 200 images.
         page = self._v2_request("GET", f"/admin/items/{cid}/images", params={"limit": 200}) or {}
         current = page.get("current") or {}
@@ -272,7 +272,7 @@ class SiloClient(JellyfinClient):
     @staticmethod
     def _collection_item(c: Dict[str, Any]) -> Item:
         # Silo draws a collage of member posters for a collection without one: that
-        # is no poster (Finmeta's would never replace it otherwise, 2026-12-05). The
+        # is no poster (Finmeta's would never replace it otherwise). The
         # signed URL's exp/sig change over time, so only its path is the tag.
         poster = "" if c.get("poster_is_collage") else (c.get("poster_url") or "").split("?", 1)[0]
         return Item(id=str(c["id"]), name=c.get("title") or "", type="BoxSet",
@@ -323,7 +323,11 @@ class SiloClient(JellyfinClient):
             "title": name, "library_id": libs[0], "library_ids": libs}) or {}
         cid = str(created["id"])
         self._collections[cid] = created
-        self._add(cid, members, start=0)
+        try:
+            self._add(cid, members, start=0)
+        except Exception as exc:  # noqa: BLE001
+            # Return the id anyway so the run records it as Finmeta's; the next sync adds the rest.
+            logger.warning("Silo: collection %r created, adding members failed: %s", name, exc)
         return {"Id": cid}
 
     def _add(self, collection_id: str, content_ids: Sequence[str], *, start: int) -> None:
@@ -361,7 +365,10 @@ class SiloClient(JellyfinClient):
             url = self._collections[item_id].get("poster_url")
             if not url:
                 return None
-            resp = self._v2_send("GET", urljoin(str(self._v2.base_url), url))
+            full = urljoin(str(self._v2.base_url), url)
+            if urlsplit(full)[:2] != urlsplit(str(self._v2.base_url))[:2]:
+                return None  # another host: never send it the Silo API key
+            resp = self._v2_send("GET", full)
             self._raise_for(resp)
             return resp.content, resp.headers.get("content-type", "image/jpeg")
         return super().get_image_bytes(item_id, image_type, **kw)

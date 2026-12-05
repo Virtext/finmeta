@@ -1,4 +1,4 @@
-"""S9f2: known preset collections the operator can toggle on/off.
+"""Known preset collections the user can toggle on/off.
 
 A small, hardcoded catalog of ready-made Jellyfin collections: one
 "Adaptive Seasonal Collections" master toggle that drives a whole calendar
@@ -7,27 +7,19 @@ style ones (Top 50 Popular, Highest Rated). Activation state lives in
 ``Config.collection_presets`` (a list of preset ids); the actual
 matching/sorting happens in ``engine.plan_builder._build_api_actions``.
 
-The seasonal calendar mirrors Kometa's real ``defaults/movie/seasonal.yml``
-(fetched from Kometa-Team/Kometa on GitHub) for the holidays it covers --
-windows and keyword/MDBList values are copied from that file, not guessed.
-Kometa's IMDb-list-based holidays (New Year, St. Patrick's, Easter,
-Independence Day, Labor Day, Veteran's Day) can't use Kometa's source: IMDb's
-list pages return an empty bot-protection response (HTTP 202) to a plain
-server-side fetch. Operator 2026-11-30 chose TMDb keywords for them instead
--- Finmeta's own approximation, NOT copied from Kometa (keyword names checked
-on themoviedb.org 2026-11-30); windows still come from Kometa. Memorial Day
-is left out: TMDb's "memorial day" keyword has 2 movies and Kometa feeds it
-the same IMDb list as Veteran's Day. Halloween also gets Kometa's own
-tmdb_collection/tmdb_movie ids. The heritage/
-awareness-month holidays (Pride, Black History, Women's History, AAPI
-Heritage, Latinx Heritage, Disability Month) are intentionally excluded per
-operator request, independent of the IMDb issue.
+The seasonal calendar mirrors Kometa's ``defaults/movie/seasonal.yml``:
+windows and keyword/MDBList values are copied from it, not guessed.
+Kometa's IMDb-list holidays (New Year, St. Patrick's, Easter, Independence
+Day, Labor Day, Veteran's Day) use TMDb keywords instead, because IMDb list
+pages refuse server-side fetches; those keywords are Finmeta's own
+approximation. Memorial Day is left out (its TMDb keyword is too thin), as
+are the heritage/awareness months, by choice.
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import List, Literal, Optional, Tuple
 
 LibraryType = Literal["movies", "tvshows", "both"]
@@ -45,8 +37,8 @@ class CollectionPreset:
     min_rating: Optional[float] = None
     sort_by: Optional[str] = None  # TMDb details field, e.g. "popularity"
     limit: Optional[int] = None
-    # kind "studio": TMDb production company ids (ids checked on themoviedb.org
-    # 2026-11-30). Matched against each title's own TMDb details, so new
+    # kind "studio": TMDb production company ids (checked on themoviedb.org).
+    # Matched against each title's own TMDb details, so new
     # releases join automatically once they are in the library.
     company_ids: Tuple[int, ...] = ()
     # kind "tv_status": engine.tv_status keys (the TV status overlay's statuses).
@@ -197,7 +189,7 @@ STUDIO_PRESETS = [
     _studio("studio_lucasfilm", "Lucasfilm", (1,), "Lucasfilm"),
     _studio("studio_a24", "A24", (41077,), "A24"),
     _studio("studio_blumhouse", "Blumhouse", (3172,), "Blumhouse Productions"),
-    # Company ids verified on themoviedb.org/company/<id> (2026-11-30).
+    # Company ids verified on themoviedb.org/company/<id>.
     _studio("studio_warner_bros", "Warner Bros. Pictures", (174,), "Warner Bros. Pictures"),
     _studio("studio_universal", "Universal Pictures", (33,), "Universal Pictures"),
     _studio("studio_paramount", "Paramount Pictures", (4,), "Paramount Pictures"),
@@ -247,8 +239,8 @@ STUDIO_PRESETS = [
 ]
 KNOWN_PRESETS.update({p.id: p for p in STUDIO_PRESETS})
 
-# TV networks (operator 2026-12-01): Kometa's network list (defaults/show/network.yml,
-# fetched 2026-12-01), matched like Kometa does: on the network NAME, here TMDb's own
+# TV networks: Kometa's network list (defaults/show/network.yml),
+# matched like Kometa does: on the network NAME, here TMDb's own
 # `networks` of each show. The grouping is Finmeta's own, for the UI only.
 NETWORK_GROUPS: dict[str, Tuple[str, ...]] = {
     "Streaming": (
@@ -310,9 +302,9 @@ def _network_id(name: str) -> str:
     return "network_" + "_".join(re.findall(r"[a-z0-9]+", name.lower().replace("+", " plus")))
 
 
-# Operator 2026-12-01: a streamer and its own studio are ONE preset (one toggle, one
+# A streamer and its own studio are ONE preset (one toggle, one
 # collection): shows it airs (TMDb network) + movies and shows its studio made (TMDb
-# production company, ids checked on themoviedb.org 2026-11-30).
+# production company).
 STREAMER_STUDIOS: dict[str, Tuple[Tuple[int, ...], str]] = {
     "Netflix": ((178464,), "Netflix"),
     "Prime Video": ((20580,), "Amazon Studios"),
@@ -345,7 +337,7 @@ KNOWN_PRESETS["franchises"] = CollectionPreset(
     "alone until you choose 'Let Finmeta manage' on the In Jellyfin tab.",
 )
 
-# TV status collections (operator 2026-11-30): shows whose current Sonarr
+# TV status collections: shows whose current Sonarr
 # status -- the same one the TV status overlay badge shows -- matches.
 _TV_NOTE = (" Needs Sonarr (Settings > Local services); shows move in and out "
             "automatically as their status changes.")
@@ -354,7 +346,7 @@ for _p in (
                      kind="tv_status", statuses=("new_season_soon",),
                      description="Shows whose next season has a premiere date (the 'NEW SEASON' "
                      "badge with a date)." + _TV_NOTE),
-    # Operator 2026-12-01: "ongoing" = an episode is due within 3 weeks; a show
+    # "ongoing" = an episode is due within 3 weeks; a show
     # in its between-seasons break (or ended) drops out.
     CollectionPreset(id="tv_currently_airing", label="Currently Airing", library_type="tvshows",
                      kind="tv_status", statuses=("upcoming_episode", "upcoming_finale"),
@@ -365,15 +357,15 @@ for _p in (
 ):
     KNOWN_PRESETS[_p.id] = _p
 
-#: Presets that were removed (operator 2026-12-01) -> their collection name. A config
+#: Presets that were removed -> their collection name. A config
 #: that still lists one gets that collection deleted on the next full run.
 RETIRED_PRESETS = {"tv_new_season": "New Season Added", "tv_new_show": "New Show"}
 #: Presets whose collection was renamed -> the old name, deleted when the preset is on.
 RENAMED_COLLECTIONS = {"network_prime_video": "Amazon Studios", "network_apple_tv": "Apple Studios"}
 
-# Award collections (operator 2026-12-01): winners from Wikidata, matched on TMDb id.
-# Only awards whose Wikidata data is complete (measured 2026-12-01); BAFTA, Golden
-# Globes and Emmys lag or are too thin there and are left out on purpose.
+# Award collections: winners from Wikidata, matched on TMDb id. Only awards
+# whose Wikidata data is complete; BAFTA, Golden Globes and Emmys lag or are
+# too thin there and are left out on purpose.
 _AWARD_NOTE = (" Source: Wikidata (refreshed weekly). Films you don't have are simply "
                "not in the collection.")
 AWARD_PRESETS = [
@@ -399,8 +391,8 @@ AWARD_PRESETS = [
 ]
 KNOWN_PRESETS.update({p.id: p for p in AWARD_PRESETS})
 
-# -- Posters (operator 2026-12-01): heading + accent for the generated card, and the
-# matching Kometa-Team/Default-Images file (paths checked against the repo 2026-12-01).
+# -- Posters: heading + accent for the generated card, and the
+# matching Kometa-Team/Default-Images file.
 KOMETA_IMAGES_BASE = "https://raw.githubusercontent.com/Kometa-Team/Default-Images/master/"
 _KIND_POSTER = {"chart": ("Top charts", "#2563EB"), "studio": ("Studio", None),
                 "network": ("Network", None), "tv_status": ("TV", None),
@@ -433,7 +425,7 @@ _KOMETA_STUDIO = {
     "Nickelodeon Movies": None,
 }
 _KOMETA_NETWORK = {"ALTBalaji": "AltBalaji", "U&Eden": "U&eden"}
-_KOMETA_NETWORK_LOGO = {"U&Eden": "U&eden"}  # network/logos file names (all 272 exist, 2026-12-01)
+_KOMETA_NETWORK_LOGO = {"U&Eden": "U&eden"}  # network/logos file names
 
 
 def _with_poster(p: CollectionPreset) -> CollectionPreset:
@@ -473,7 +465,7 @@ FRANCHISE_MIN_ITEMS = 2
 def is_holiday_active_now(holiday: SeasonalHoliday, now: Optional[datetime] = None) -> bool:
     """(month, day) range check; a window with start > end (New Year's,
     Dec 26 - Jan 4) wraps the year boundary."""
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now().astimezone()  # local date: a window opens at local midnight, not UTC
     md = (now.month, now.day)
     if holiday.start <= holiday.end:
         return holiday.start <= md <= holiday.end

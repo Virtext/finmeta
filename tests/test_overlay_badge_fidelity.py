@@ -21,7 +21,6 @@ from PIL import Image
 
 from finmeta.api.routes_settings import _overlay_preview_source
 from finmeta.engine.badges import overlay_values
-from finmeta.engine.overlay import OverlayStyle, render_poster, resolve_badges
 from finmeta.engine.plan_builder import _overlay_poster
 from finmeta.sources.candidate import Candidate
 
@@ -50,7 +49,6 @@ FIXTURES = {
     ],
 }
 
-STYLE = OverlayStyle(position="bottom_left", margin=20, font_size=30)
 # _overlay_poster now takes the richer OverlayStyleDoc shape (see
 # plan_builder._apply_style_doc) -- elements are filled in per-call below
 # (one entry per requested name) so only the elements the caller asked for
@@ -105,8 +103,7 @@ def _apply_badges(item_id: str, names=("resolution", "hdr", "audio")) -> dict:
     assert fw is not None
     # Re-derive the badge texts from the same values the apply path used.
     values = overlay_values(copy.deepcopy(FIXTURES[item_id]), None)
-    badges = resolve_badges(list(names), values)
-    return {b.text for b in badges}
+    return {values[n] for n in names if values.get(n)}
 
 
 def test_apply_forced_audio_does_not_drive_audio_badge():

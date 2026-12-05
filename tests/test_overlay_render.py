@@ -21,7 +21,8 @@ import pytest
 from PIL import Image
 
 from finmeta.api import AppContext, create_app
-from finmeta.engine.overlay_render import _collect_placed, load_logo_bytes, render_overlay_png
+from finmeta.engine.overlay_render import _collect_placed, load_logo_bytes
+from _overlay_helpers import render_overlay_png
 from fastapi.testclient import TestClient
 
 
@@ -192,7 +193,8 @@ def test_rt_critic_fresh_rotten_threshold():
 def test_rt_badge_uses_state_logo_with_text_fallback(tmp_path):
     """The RT badge picks rt_fresh.png / rt_rotten.png by state; a missing logo
     (trademarks are NOT shipped) falls back to the text pill "RT critic 87%"."""
-    from finmeta.engine.overlay_render import _collect_placed, render_overlay_png
+    from finmeta.engine.overlay_render import _collect_placed
+    from _overlay_helpers import render_overlay_png
     from finmeta.engine.style_presets import OverlayStyleDoc
 
     doc = OverlayStyleDoc(elements={"rt_critic": {"enabled": True}})
@@ -218,8 +220,8 @@ def test_rt_badge_uses_state_logo_with_text_fallback(tmp_path):
     # No logos at all -> text fallback badge ("RT critic 87%"), not an image.
     empty = tmp_path / "empty"; empty.mkdir()
     base = _poster()
-    out = render_overlay_png(base, doc.model_dump(), values={"rating_rt_critic": "87%"},
-                             assets_root=empty, logo_pack="custom")
+    render_overlay_png(base, doc.model_dump(), values={"rating_rt_critic": "87%"},
+                       assets_root=empty, logo_pack="custom")
     placed = _collect_placed(doc, {"rating_rt_critic": "87%"}, assets_root=empty)
     assert placed and placed[0].kind == "text" and placed[0].text == "RT critic 87%"
 
@@ -263,18 +265,6 @@ class _FakeJF:
 
     def get_items(self, parent_id=None, recursive=False):
         return []
-
-    def get_media_streams(self, item_id):
-        from finmeta.jellyfin_client.types import MediaStream
-        video = MediaStream(type="Video", height=1080, width=1920, codec="hevc",
-                            channels=None, audio_codec=None, bit_rate=None,
-                            aspect_ratio=None, frame_rate=None, video_range=None,
-                            video_range_type=None, profile=None)
-        audio = MediaStream(type="Audio", height=None, width=None, codec="eac3",
-                           channels=6, audio_codec=None, bit_rate=None,
-                            aspect_ratio=None, frame_rate=None, video_range=None,
-                            video_range_type=None, profile=None)
-        return [video, audio]
 
     def close(self): pass
 
@@ -500,12 +490,6 @@ def _write_pack(config_dir, pack_name="kometa"):
     from finmeta.engine.logo_packs import load_pack
     root = Path(config_dir) / "assets" / "logos" / pack_name
     root.mkdir(parents=True, exist_ok=True)
-    colors = {
-        "imdb": (255, 0, 0, 255),
-        "rt_fresh": (0, 180, 0, 255),
-        "rt_rotten": (160, 30, 30, 255),
-        "resolution": None,   # not used directly; real keys below are what get written
-    }
     for key in sorted(load_pack("kometa")["files"]):
         img = Image.new("RGBA", (40, 20), (255, 255, 255, 255))
         buf = io.BytesIO(); img.save(buf, format="PNG")
@@ -526,7 +510,7 @@ STYLE_ALL_ENABLED_DOC = {
 
 
 def test_logo_packs_priority_order_first_match_wins(tmp_path):
-    from finmeta.engine.overlay_render import render_overlay_png
+    from _overlay_helpers import render_overlay_png
     cfg_dir = tmp_path / "config"
     # two packs both have an imdb image in distinct colours; list order decides.
     d1 = Path(cfg_dir) / "assets" / "logos" / "custom"; d1.mkdir(parents=True, exist_ok=True)
@@ -554,9 +538,8 @@ def test_logo_packs_priority_order_first_match_wins(tmp_path):
 
 
 def test_rating_badge_with_kometa_pack_draws_logo_and_value(tmp_path):
-    from finmeta.engine.overlay_render import render_overlay_png
+    from _overlay_helpers import render_overlay_png
     cfg_dir = tmp_path / "config"
-    pack_root = Path(cfg_dir); 
     # build a fake kometa pack with DISTINCT colors so we can detect presence by pixel count.
     d = Path(cfg_dir) / "assets" / "logos" / "kometa"; d.mkdir(parents=True, exist_ok=True)
     def write(key, rgb):
@@ -587,7 +570,7 @@ def _pixel_diff(a, b) -> int:
 
 
 def test_rating_badge_without_value_skipped_even_with_logo(tmp_path):
-    from finmeta.engine.overlay_render import render_overlay_png
+    from _overlay_helpers import render_overlay_png
     cfg_dir=tmp_path/"config"; d=Path(cfg_dir)/"assets"/"logos"/"kometa"; d.mkdir(parents=True,exist_ok=True)
     img=Image.new("RGBA",(40,20),(255,0,0,255)); buf=io.BytesIO(); img.save(buf,format="PNG")
     (d/"imdb.png").write_bytes(buf.getvalue())
@@ -600,7 +583,7 @@ def test_rating_badge_without_value_skipped_even_with_logo(tmp_path):
 
 
 def test_image_badge_resolution_uses_pack_image_no_text_fallback_on_miss(tmp_path):
-    from finmeta.engine.overlay_render import render_overlay_png
+    from _overlay_helpers import render_overlay_png
     cfg_dir=tmp_path/"config"; d=Path(cfg_dir)/"assets"/"logos"/"kometa"; d.mkdir(parents=True,exist_ok=True)
     def write(key,rgb=(0,180,255)):
         img=Image.new("RGBA",(48,24),rgb+(255,));buf=io.BytesIO();img.save(buf,format="PNG");(d/f"{key}.png").write_bytes(buf.getvalue())

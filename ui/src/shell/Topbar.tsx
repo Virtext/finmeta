@@ -1,6 +1,6 @@
 import React from 'react';
 import { Badge, Icon, IconButton, Menu } from '../ui';
-import { setUiShell } from './uiShell';
+import { navigate } from './router';
 import { AlertBell } from './AlertBell';
 
 export interface TopbarProps {
@@ -53,7 +53,8 @@ export function Topbar({ crumb, dryRun, activeRunLabel, theme, onToggleTheme, on
       <Menu
         trigger={<IconButton icon="user" label="Account menu" />}
         items={[
-          { id: 'legacy', label: 'Switch to classic interface', onSelect: () => setUiShell('legacy') },
+          { id: 'account', label: 'Account', onSelect: () => navigate('/account') },
+          { id: 'backup', label: 'Backup & restore', onSelect: () => navigate('/backup') },
           { separator: true },
           { id: 'logout', label: 'Log out', danger: true, onSelect: onLogout },
         ]}

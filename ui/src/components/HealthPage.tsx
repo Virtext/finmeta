@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  clearIgnores, deleteScan, fixFindingsBatched, getConfig, getFindings, getHelp, getJob, getLatestScan,
-  ignoreFindings, startScan,
+  clearIgnores, deleteScan, fixFindingsBatched, getConfig, getFindings, getHelp, getLatestScan,
+  ignoreFindings, pollJob, startScan, TERMINAL_STATUSES,
 } from '../api';
 import type {
   FindingsResp, HelpResp, JobResp, LatestScanResp, LibraryView, ScanFinding, Severity,
@@ -26,7 +26,6 @@ interface Props {
 }
 
 const PAGE_SIZE = 100;
-const TERMINAL = new Set(['ok', 'partial', 'error', 'refused']);
 
 // One card per check group, in the order a user cares about them.
 export const GROUP_LABELS: Record<string, string> = {
@@ -224,7 +223,7 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork, g
 
   const [job, setJob] = useState<JobResp | null>(null);
   const [scanning, setScanning] = useState(false);
-  const timer = useRef<number | null>(null);
+  const stopPoll = useRef<(() => void) | null>(null);
 
   // Keyed by id so a "select all" in a category can hold rows that aren't
   // on the loaded page (fix batching needs each row's item_id).
@@ -239,7 +238,7 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork, g
   const helpFor = useCallback(
     (key: string) => help?.help[key]?.long, [help]);
 
-  useEffect(() => () => { if (timer.current) window.clearInterval(timer.current); }, []);
+  useEffect(() => () => stopPoll.current?.(), []);
 
   useEffect(() => {
     getHelp().then(setHelp).catch(() => { /* help is additive */ });
@@ -251,7 +250,7 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork, g
       .catch(() => { /* deep links are a nice-to-have */ });
   }, []);
 
-  const loadFindings = useCallback(async (scanId: string, nextOffset = 0) => {
+  const loadFindings = useCallback(async (scanId: string, nextOffset = 0, isCurrent: () => boolean = () => true) => {
     const resp = await getFindings(scanId, {
       check: groupFilter || undefined,
       severity: severityFilter || undefined,
@@ -259,23 +258,29 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork, g
       limit: pageSize,
       offset: nextOffset,
     });
+    if (!isCurrent()) return;
     setFindings((prev) => (nextOffset > 0 && prev
       ? { ...resp, findings: [...prev.findings, ...resp.findings] }
       : resp));
     setOffset(nextOffset);
   }, [groupFilter, severityFilter, libFilter, pageSize]);
 
+  // Filters can change faster than a reload returns: only the latest one may set state.
+  const reloadSeq = useRef(0);
   const reload = useCallback(async () => {
+    const seq = ++reloadSeq.current;
+    const isCurrent = () => seq === reloadSeq.current;
     setError(null);
     try {
       const l = await getLatestScan();
+      if (!isCurrent()) return;
       setLatest(l);
-      if (l.scan) await loadFindings(l.scan.scan_id, 0);
+      if (l.scan) await loadFindings(l.scan.scan_id, 0, isCurrent);
       else setFindings(null);
     } catch (e) {
-      setError((e as Error).message);
+      if (isCurrent()) setError((e as Error).message);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, [loadFindings]);
 
@@ -284,22 +289,17 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork, g
   const runScan = useCallback(() => {
     setScanning(true); setFixMsg(null); setFixErr(null); setError(null); setJob(null);
     startScan(scope || undefined, deep ? 2 : 1).then((r) => {
-      timer.current = window.setInterval(async () => {
-        try {
-          const jb = await getJob(r.job_id);
-          setJob(jb);
-          if (TERMINAL.has(jb.status)) {
-            if (timer.current) window.clearInterval(timer.current);
-            setScanning(false);
-            setSelected(new Map());
-            reload();
-          }
-        } catch (e) {
-          if (timer.current) window.clearInterval(timer.current);
-          setError((e as Error).message);
+      stopPoll.current = pollJob(r.job_id, (jb) => {
+        setJob(jb);
+        if (TERMINAL_STATUSES.has(jb.status)) {
           setScanning(false);
+          setSelected(new Map());
+          reload();
         }
-      }, 1500);
+      }, (e) => {
+        setError(e.message);
+        setScanning(false);
+      });
     }).catch((e) => { setError((e as Error).message); setScanning(false); });
   }, [scope, deep, reload]);
 

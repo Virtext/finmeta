@@ -10,7 +10,7 @@ from finmeta.jellyfin_client import (
     PathMapper, translate_path,
     Item, Library, ItemPage,
 )
-from finmeta.jellyfin_client.bootstrap import BootstrapJellyfinClient, ServerResetRequired
+from jf_bootstrap_lib import BootstrapJellyfinClient, ServerResetRequired
 
 BASE = "http://testserver"
 
@@ -263,12 +263,6 @@ class TestPathMapping:
         mapper = PathMapper.from_config(entries)
         assert mapper.translate("/media/Movies/x.mkv") == "/B/x.mkv"
         assert mapper.translate("/media/Shows/y.mkv") == "/A/Shows/y.mkv"
-
-    def test_is_mapped(self):
-        entries = [{"jellyfin": "/media", "local": "/work/fixture/library"}]
-        mapper = PathMapper.from_config(entries)
-        assert mapper.is_mapped("/media/Movies/x.mkv")
-        assert not mapper.is_mapped("/other/path.mkv")
 
 
 # ---------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getSecrets, putSecret, deleteSecret, testService, testArrConfig, getHelp, detectPathMappings,
   getNotificationStatus, testNotification,
@@ -8,12 +8,8 @@ import {
 } from '../api';
 import type { ArrTestConfigBody, NotifyStatus, PathDetectRow } from '../api';
 import * as YAML from 'js-yaml';
-import OverlaysEditor from './OverlaysEditor';
-import ProfilesPanel from './ProfilesPanel';
-import SchedulesPanel from './SchedulesPanel';
-import TrendingPanel from './TrendingPanel';
-import CollectionsPanel from './CollectionsPanel';
 import { refreshServerInfo } from '../serverCaps';
+import HelpIcon from './HelpIcon';
 import type { RatingSourcesResp } from '../api';
 import type {
   HelpResp, Provider, SecretView, SecretsResp, ServiceTestResult,
@@ -21,22 +17,9 @@ import type {
 
 interface Props {
   onBack: () => void;
-  /** S9d4c Fase A step 4: open straight to a tab (+ preselected Overlays
-   * library) — used by PreviewPane's "Edit overlay profile" link. */
-  initialTab?: Tab;
-  initialOverlayLibrary?: string | null;
-  /** 2026-11-09, operator-requested: these tabs are 100% redundant once the
-   * modern shell's own Profiles/Automation/Overlay Studio pages exist (same
-   * shared panels and components, SPEC_S14_UI.md §4b) -- SettingsShell.tsx
-   * (the only modern caller) passes this; LegacyApp.tsx never does, so
-   * legacy is unaffected. Overlays joined last, once the Studio reached
-   * parity (base settings/per-element fine-tuning/format rules/named
-   * styles) -- see REDUNDANT_TABS below and OverlaysPage.tsx's header
-   * comment for the full history. */
-  hideRedundantTabs?: boolean;
 }
 
-type Tab = 'general' | 'local' | 'external' | 'secrets' | 'ratings' | 'overlays' | 'libraries' | 'schedules' | 'trending' | 'collections' | 'notifications' | 'advanced';
+type Tab = 'general' | 'local' | 'external' | 'secrets' | 'ratings' | 'notifications' | 'advanced';
 
 // SPEC_S13.md S13b item 1: cross-category search over GET /api/help's config
 // entries. help keys are dotted paths from help.py's iter_config_fields walk
@@ -54,11 +37,6 @@ const TAB_FOR_SEGMENT: Record<string, Tab> = {
   backup_retention_days: 'general', status_overlay: 'general', path_mappings: 'general',
   server: 'local', media_apps: 'local',
   sources: 'external',
-  overlays: 'overlays',
-  libraries: 'libraries',
-  schedules: 'schedules',
-  trending: 'trending',
-  collections: 'collections', collection_presets: 'collections',
   notifications: 'notifications',
 };
 function tabForHelpKey(key: string): Tab {
@@ -73,25 +51,9 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'external', label: 'External services' },
   { id: 'secrets', label: 'Secrets' },
   { id: 'ratings', label: 'Rating sources' },
-  { id: 'overlays', label: 'Overlays' },
-  { id: 'libraries', label: 'Libraries' },
-  { id: 'schedules', label: 'Schedules' },
-  { id: 'trending', label: 'Trending' },
-  { id: 'collections', label: 'Collections' },
   { id: 'notifications', label: 'Notifications' },
   { id: 'advanced', label: 'Advanced' },
 ];
-
-function HelpIcon({ help }: { help?: string }) {
-  const [open, setOpen] = useState(false);
-  if (!help) return null;
-  return (
-    <span className="help-icon" onClick={(e) => { e.stopPropagation(); setOpen(!open); }}>
-      (i)
-      {open && <span className="help-pop" dangerouslySetInnerHTML={{ __html: help.replace(/\n/g, '<br/>') }} />}
-    </span>
-  );
-}
 
 // Patch one dotted path in the parsed config object (immutable update) and
 // return the new object. Used by the Local services / External services tabs
@@ -600,7 +562,7 @@ const NOTIFY_CHANNELS: { id: string; label: string; secret: string }[] = [
 function NotificationsTab({ configParsed, helpFor, saveConfigPatch, secret, saveSecret, removeSecret }: {
   configParsed: any;
   helpFor: (key: string) => string | undefined;
-  saveConfigPatch: (pathParts: string[], value: any) => Promise<void>;
+  saveConfigPatch: (pathParts: string[], value: any) => Promise<boolean>;
   secret: (name: string) => SecretView | null;
   saveSecret: (name: string, value: string) => Promise<boolean>;
   removeSecret: (name: string) => Promise<void>;
@@ -614,7 +576,7 @@ function NotificationsTab({ configParsed, helpFor, saveConfigPatch, secret, save
   }, []);
   useEffect(() => { refresh(); }, [refresh]);
   const save = (path: string[], v: any) =>
-    void saveConfigPatch(['notifications', ...path], v).catch((e: any) => setErr(e.message));
+    void saveConfigPatch(['notifications', ...path], v);
   const runTest = (ch: string) => {
     setTesting(ch); setErr(null);
     testNotification(ch).catch((e: any) => setErr(e.message))
@@ -715,7 +677,7 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
   configParsed: any;
   secrets: SecretsResp | null;
   helpFor: (key: string) => string | undefined;
-  saveConfigPatch: (pathParts: string[], value: any) => Promise<void>;
+  saveConfigPatch: (pathParts: string[], value: any) => Promise<boolean>;
   resetHandler: (pathParts: string[], key: string) => (() => void) | undefined;
   visible: (key: string) => boolean;
 }) {
@@ -737,7 +699,7 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
 
   const patchMappings = (rows: PathMappingRow[]) => {
     setErr(null);
-    void saveConfigPatch(['path_mappings'], rows).catch((e: any) => setErr(e.message));
+    void saveConfigPatch(['path_mappings'], rows);
   };
 
   const addMapping = () => {
@@ -750,7 +712,7 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
   const setFallbackAt = (idx: number, value: string) => {
     const next = fallback.slice();
     next[idx] = value === '' ? null : value;
-    void saveConfigPatch(['artwork_language_fallback'], next).catch(() => {});
+    void saveConfigPatch(['artwork_language_fallback'], next);
   };
 
   // S9d2-fix2 step 5c: a field whose value comes from an env var (e.g. the
@@ -780,7 +742,7 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
         <input
           type="checkbox"
           checked={Boolean(configParsed?.dry_run)}
-          onChange={(e) => void saveConfigPatch(['dry_run'], e.target.checked).catch(() => {})}
+          onChange={(e) => void saveConfigPatch(['dry_run'], e.target.checked)}
         />
       </div>
       )}
@@ -790,7 +752,7 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
         help={helpFor('language')}
         value={configParsed?.language ?? ''}
         placeholder="en-US"
-        onChange={(v) => void saveConfigPatch(['language'], v).catch(() => {})}
+        onChange={(v) => void saveConfigPatch(['language'], v)}
         onReset={rLanguage}
       />
       )}
@@ -804,7 +766,7 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
         <select
           className="login-input config-input"
           value={configParsed?.artwork_selection?.preset ?? 'best_rated'}
-          onChange={(e) => void saveConfigPatch(['artwork_selection', 'preset'], e.target.value).catch(() => {})}
+          onChange={(e) => void saveConfigPatch(['artwork_selection', 'preset'], e.target.value)}
         >
           <option value="best_rated">best_rated</option>
           <option value="random_top_n">random_top_n</option>
@@ -817,7 +779,7 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
         help={helpFor('artwork_selection.top_n')}
         type="number" min={1} max={20}
         value={configParsed?.artwork_selection?.top_n ?? 3}
-        onChange={(v) => void saveConfigPatch(['artwork_selection', 'top_n'], Math.max(1, Number(v) || 1)).catch(() => {})}
+        onChange={(v) => void saveConfigPatch(['artwork_selection', 'top_n'], Math.max(1, Number(v) || 1))}
         onReset={rArtTopN}
       />
       )}
@@ -839,7 +801,7 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
         help={helpFor('backup_retention_days')}
         type="number" min={0} max={365}
         value={configParsed?.backup_retention_days ?? 14}
-        onChange={(v) => void saveConfigPatch(['backup_retention_days'], Math.max(0, Number(v) || 0)).catch(() => {})}
+        onChange={(v) => void saveConfigPatch(['backup_retention_days'], Math.max(0, Number(v) || 0))}
         onReset={rBackupRetention}
       />
       )}
@@ -857,7 +819,7 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
         help={helpFor('status_overlay.recent_days')}
         type="number" min={0} max={90}
         value={configParsed?.status_overlay?.recent_days ?? 14}
-        onChange={(v) => void saveConfigPatch(['status_overlay', 'recent_days'], Math.max(0, Number(v) || 0)).catch(() => {})}
+        onChange={(v) => void saveConfigPatch(['status_overlay', 'recent_days'], Math.max(0, Number(v) || 0))}
         onReset={rRecentDays}
       />
       )}
@@ -872,7 +834,7 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
         <select
           className="login-input config-input"
           value={configParsed?.status_overlay?.date_style ?? 'relative'}
-          onChange={(e) => void saveConfigPatch(['status_overlay', 'date_style'], e.target.value).catch(() => {})}
+          onChange={(e) => void saveConfigPatch(['status_overlay', 'date_style'], e.target.value)}
         >
           <option value="relative">relative (TODAY / TOMORROW / weekday / DD.MM)</option>
           <option value="classic">classic (always DD.MM)</option>
@@ -889,7 +851,7 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
         <input
           type="checkbox"
           checked={Boolean(configParsed?.status_overlay?.create_collections)}
-          onChange={(e) => void saveConfigPatch(['status_overlay', 'create_collections'], e.target.checked).catch(() => {})}
+          onChange={(e) => void saveConfigPatch(['status_overlay', 'create_collections'], e.target.checked)}
         />
       </div>
       )}
@@ -915,7 +877,7 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
                 onClick={() => {
                   const next = fallback.slice();
                   [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
-                  void saveConfigPatch(['artwork_language_fallback'], next).catch(() => {});
+                  void saveConfigPatch(['artwork_language_fallback'], next);
                 }}
               >↑</button>
               <button
@@ -924,7 +886,7 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
                 onClick={() => {
                   const next = fallback.slice();
                   [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
-                  void saveConfigPatch(['artwork_language_fallback'], next).catch(() => {});
+                  void saveConfigPatch(['artwork_language_fallback'], next);
                 }}
               >↓</button>
               <button
@@ -933,7 +895,7 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
                 onClick={() => {
                   const next = fallback.slice();
                   next.splice(idx, 1);
-                  void saveConfigPatch(['artwork_language_fallback'], next).catch(() => {});
+                  void saveConfigPatch(['artwork_language_fallback'], next);
                 }}
               >✕</button>
             </div>
@@ -1043,20 +1005,8 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
   );
 }
 
-// 'overlays' joined this list 2026-11-09 once the modern Overlay Studio
-// page reached parity (base settings/per-element fine-tuning/format rules/
-// named styles) -- see OverlaysPage.tsx's header comment for the full
-// history of what that took.
-const REDUNDANT_TABS: Tab[] = ['libraries', 'schedules', 'trending', 'collections', 'overlays'];
-
-export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary, hideRedundantTabs }: Props) {
-  const [tab, setTab] = useState<Tab>(initialTab ?? 'general');
-  const visibleTabs = hideRedundantTabs ? TABS.filter((t) => !REDUNDANT_TABS.includes(t.id)) : TABS;
-  // S9d2-fix2 step 1: remount OverlaysEditor when the deep link changes.
-  const [overlayKey, setOverlayKey] = useState(0);
-  // S9d2-fix2 step 1 (+ S9d4c step 4: also set from PreviewPane's "Edit
-  // overlay profile" link): library preselected via a deep link.
-  const [overlayLib, setOverlayLib] = useState<string | null>(initialOverlayLibrary ?? null);
+export default function SettingsPage({ onBack }: Props) {
+  const [tab, setTab] = useState<Tab>('general');
 
 
   const [secrets, setSecrets] = useState<SecretsResp | null>(null);
@@ -1068,8 +1018,8 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
 
   const [providers, setProviders] = useState<Provider[]>([]);
   const [configParsed, setConfigParsed] = useState<any>(null);
-  // What the configured media server can do (GET /api/config); null = not known yet, show all.
-  const [serverCaps, setServerCaps] = useState<string[] | null>(null);
+  const configRef = useRef<any>(null);
+  const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
   const [siloPending, setSiloPending] = useState(false);
   const [ratingSources, setRatingSources] = useState<RatingSourcesResp | null>(null);
 
@@ -1084,8 +1034,7 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
     getSecrets().then(setSecrets).catch(() => {});
     getHelp().then(setHelp).catch(() => {});
     getConfig().then((d) => {
-      setConfigYaml(d.yaml); setConfigParsed(d.parsed); setWarnings(d.warnings ?? []);
-      setServerCaps(d.server_capabilities ?? null);
+      setConfigYaml(d.yaml); configRef.current = d.parsed; setConfigParsed(d.parsed); setWarnings(d.warnings ?? []);
     }).catch(() => {});
     getProviders().then((d) => setProviders(d.providers)).catch(() => {});
     getRatingSources().then(setRatingSources).catch(() => {});
@@ -1120,7 +1069,8 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
     try {
       await putConfig(configYaml);
       setConfigMsg('Config saved');
-      setConfigParsed(YAML.load(configYaml));
+      configRef.current = YAML.load(configYaml);
+      setConfigParsed(configRef.current);
       setPendingDiff(null);
       refreshWarnings();
       setTimeout(() => setConfigMsg(null), 3000);
@@ -1151,18 +1101,27 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
 
   // Edit one config field by dotted path; re-serializes the parsed object to
   // YAML and saves through the existing PUT /api/config hot-reload path.
-  const saveConfigPatch = async (pathParts: string[], value: any) => {
-    if (!configParsed) return;
-    const updated = patchParsed(configParsed, pathParts, value);
-    try {
-      const yamlText = YAML.dump(updated, { noRefs: true });
-      await putConfig(yamlText);
-      setConfigYaml(yamlText);
-      setConfigParsed(updated);
-      refreshWarnings();
-    } catch (e: any) {
-      throw e; // caller decides how to surface the error
-    }
+  // Saves are queued and patch configRef, so a quick second save builds on the first.
+  const saveConfigPatch = (pathParts: string[], value: any): Promise<boolean> => {
+    const run = saveQueue.current.then(async () => {
+      if (!configRef.current) return false;
+      try {
+        const updated = patchParsed(configRef.current, pathParts, value);
+        const yamlText = YAML.dump(updated, { noRefs: true });
+        await putConfig(yamlText);
+        configRef.current = updated;
+        setConfigYaml(yamlText);
+        setConfigParsed(updated);
+        setConfigErr(null);
+        refreshWarnings();
+        return true;
+      } catch (e: any) {
+        setConfigErr(`Could not save ${pathParts.join('.')}: ${e.message ?? 'save failed'}`);
+        return false;
+      }
+    });
+    saveQueue.current = run;
+    return run;
   };
 
   const srvName = siloPending ? 'Silo' : serverName(configParsed);
@@ -1176,7 +1135,7 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
   const resetHandler = (pathParts: string[], key: string): (() => void) | undefined => {
     const h = help?.help[key];
     if (!h?.has_default) return undefined;
-    return () => { void saveConfigPatch(pathParts, h.default ?? null).catch(() => {}); };
+    return () => { void saveConfigPatch(pathParts, h.default ?? null); };
   };
 
   // SPEC_S13.md S13b item 6: Basic/Advanced/Expert, a filter over fields
@@ -1253,20 +1212,14 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
                   type="button"
                   className="settings-search-result"
                   onClick={() => {
-                    // A hidden (redundant) tab has no nav button to land on --
-                    // send the search there to the page that now owns it
-                    // instead (Automation covers schedules/trending/
-                    // collections, Profiles covers libraries); Advanced's
-                    // raw YAML still reaches the field either way.
-                    if (hideRedundantTabs && REDUNDANT_TABS.includes(r.tab)) setTab('advanced');
-                    else setTab(r.tab);
+                    setTab(r.tab);
                     setSearch('');
                   }}
                 >
                   <span className="settings-search-result-key">{r.key}</span>
                   <span className="settings-search-result-short">{r.short}</span>
                   <span className="settings-search-result-tab">
-                    {TABS.find((t) => t.id === (hideRedundantTabs && REDUNDANT_TABS.includes(r.tab) ? 'advanced' : r.tab))?.label}
+                    {TABS.find((t) => t.id === r.tab)?.label}
                   </span>
                 </button>
               ))
@@ -1293,8 +1246,10 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
         </div>
       )}
 
+      {configErr && tab !== 'advanced' && <div className="field-msg err" role="alert" style={{ marginBottom: 12 }}>{configErr}</div>}
+
       <nav className="settings-tabs">
-        {visibleTabs.map((t) => (
+        {TABS.map((t) => (
           <button
             key={t.id}
             className={`settings-tab ${t.id === tab ? 'active' : ''}`}
@@ -1342,7 +1297,7 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
                       label="Asset directory"
                       help={helpFor('sources.local.path')}
                       value={configParsed.sources?.local?.path ?? ''}
-                      onChange={(v) => void saveConfigPatch(['sources','local','path'], v).catch(() => {})}
+                      onChange={(v) => void saveConfigPatch(['sources','local','path'], v)}
                       onReset={resetHandler(['sources','local','path'], 'sources.local.path')}
                     />
                     <span className={`test-result ${configParsed.sources?.local?.enabled ? 'ok' : 'err'}`} style={{ alignSelf: 'center' }}>
@@ -1365,7 +1320,7 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
                           // Silo is refused without its web URL: ask for it first, save both together.
                           if (t === 'silo' && !configParsed.server?.silo_api_url) { setSiloPending(true); return; }
                           setSiloPending(false);
-                          void saveConfigPatch(['server','type'], t).then(() => { load(); void refreshServerInfo(); }).catch(() => {});
+                          void saveConfigPatch(['server','type'], t).then((ok) => { if (ok) { load(); void refreshServerInfo(); } });
                         }}
                       >
                         <option value="jellyfin">Jellyfin</option>
@@ -1379,7 +1334,7 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
                       value={configParsed.server?.url ?? ''}
                       placeholder={srvName === 'Silo' ? "http://silo-host:8096 (Silo's Jellyfin port)"
                         : srvName === 'Emby' ? 'http://emby-host:8096' : 'http://jellyfin-host:8096'}
-                      onChange={(v) => void saveConfigPatch(['server','url'], v).catch(() => {})}
+                      onChange={(v) => void saveConfigPatch(['server','url'], v)}
                       onReset={resetHandler(['server','url'], 'server.url')}
                     />
                     {(siloPending || configParsed.server?.type === 'silo') && (
@@ -1389,9 +1344,9 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
                       value={configParsed.server?.silo_api_url ?? ''}
                       placeholder="http://silo-host:8080 (Silo's web port, needed for Silo)"
                       onChange={(v) => {
-                        if (!siloPending) { void saveConfigPatch(['server','silo_api_url'], v).catch(() => {}); return; }
+                        if (!siloPending) { void saveConfigPatch(['server','silo_api_url'], v); return; }
                         void saveConfigPatch(['server'], { ...configParsed.server, type: 'silo', silo_api_url: v })
-                          .then(() => { setSiloPending(false); load(); void refreshServerInfo(); }).catch(() => {});
+                          .then((ok) => { if (ok) { setSiloPending(false); load(); void refreshServerInfo(); } });
                       }}
                     />
                     )}
@@ -1401,7 +1356,7 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
                       help={helpFor('server.base_path')}
                       value={configParsed.server?.base_path ?? ''}
                       placeholder={`/${srvName.toLowerCase()} (optional)`}
-                      onChange={(v) => void saveConfigPatch(['server','base_path'], v || null).catch(() => {})}
+                      onChange={(v) => void saveConfigPatch(['server','base_path'], v || null)}
                       onReset={resetHandler(['server','base_path'], 'server.base_path')}
                     />
                     )}
@@ -1411,7 +1366,7 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
                       help={helpFor('server.verify_ssl')}
                       type="checkbox"
                       value={configParsed.server?.verify_ssl ?? true}
-                      onChange={(v) => void saveConfigPatch(['server','verify_ssl'], v === 'true').catch(() => {})}
+                      onChange={(v) => void saveConfigPatch(['server','verify_ssl'], v === 'true')}
                       onReset={resetHandler(['server','verify_ssl'], 'server.verify_ssl')}
                     />
                     )}
@@ -1421,7 +1376,7 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
                       help={helpFor('server.timeout')}
                       type="number"
                       value={configParsed.server?.timeout ?? 30}
-                      onChange={(v) => void saveConfigPatch(['server','timeout'], Number(v)).catch(() => {})}
+                      onChange={(v) => void saveConfigPatch(['server','timeout'], Number(v))}
                       onReset={resetHandler(['server','timeout'], 'server.timeout')}
                     />
                     )}
@@ -1463,7 +1418,7 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
                       await putSecret(secretName, keyVal);
                       stored.push({ ...inst, api_key: secretName });
                     }
-                    await saveConfigPatch(['media_apps', app], stored);
+                    if (!(await saveConfigPatch(['media_apps', app], stored))) return 'Save failed';
                     return null;
                   } catch (e: any) {
                     return e.message ?? 'Save failed';
@@ -1492,7 +1447,7 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
                     help={helpFor(`sources.${p.name}.enabled`)}
                     type="checkbox"
                     value={configParsed.sources?.[p.name]?.enabled ?? false}
-                    onChange={(v) => void saveConfigPatch(['sources', p.name, 'enabled'], v === 'true').catch(() => {})}
+                    onChange={(v) => void saveConfigPatch(['sources', p.name, 'enabled'], v === 'true')}
                     onReset={resetHandler(['sources', p.name, 'enabled'], `sources.${p.name}.enabled`)}
                   />
                 )}
@@ -1605,24 +1560,6 @@ export default function SettingsPage({ onBack, initialTab, initialOverlayLibrary
             ))}
           </div>
         )}
-
-        {tab === 'overlays' && (
-          <div key={overlayKey}><OverlaysEditor initialLibrary={overlayLib} /></div>
-        )}
-
-        {tab === 'libraries' && <ProfilesPanel onEditInOverlays={(lib) => {
-          // S9d2-fix2 step 1: open the Overlays tab with this library selected.
-          setOverlayLib(lib);
-          setTab('overlays');
-          setOverlayKey((k) => k + 1);
-        }} />}
-
-        {tab === 'schedules' && <SchedulesPanel />}
-
-        {tab === 'trending' && <TrendingPanel />}
-        {tab === 'collections' && (serverCaps && !serverCaps.includes('collections')
-          ? <div className="settings-section muted">Your media server does not support collections (yet).</div>
-          : <CollectionsPanel />)}
 
         {tab === 'notifications' && configParsed && (
           <NotificationsTab

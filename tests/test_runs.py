@@ -284,3 +284,20 @@ def test_record_leaves_no_temp_file(cfg_dir):
     mp = record(Manifest(run_id="run-1-aaaaaa"), config_dir=cfg_dir)
     assert load_manifest("run-1-aaaaaa", config_dir=cfg_dir).run_id == "run-1-aaaaaa"
     assert [p.name for p in mp.parent.iterdir()] == ["manifest.json"]
+
+
+def test_backup_stays_inside_run_dir_when_media_is_outside_config_parent(tmp_path):
+    # Audit 2026-12-05 #2: config nested one level down (/x/app/config) with
+    # media at /x/media used to give "../media/..." and escape backups/<run_id>/.
+    cfg = tmp_path / "app" / "config"
+    p = tmp_path / "media" / "M" / "poster.jpg"
+    p.parent.mkdir(parents=True)
+    p.write_bytes(b"ORIGINAL")
+    rel = backup("run1", p, config_dir=cfg)
+    assert not rel.startswith("..")
+    run_dir = (cfg / "backups" / "run1").resolve()
+    assert (run_dir / rel).resolve().is_relative_to(run_dir)
+    assert (run_dir / rel).read_bytes() == b"ORIGINAL"
+    p.write_bytes(b"FINMETA OUTPUT")
+    backup("run2", p, config_dir=cfg)
+    assert (run_dir / rel).read_bytes() == b"ORIGINAL"  # run2 did not overwrite run1's copy

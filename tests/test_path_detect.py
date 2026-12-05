@@ -11,7 +11,7 @@ import pytest
 
 from finmeta.engine.path_detect import detect, find_mapping, finmeta_mounts
 from finmeta.jellyfin_client import PathMapper
-from tests.test_api import _new_context, tmp_config  # noqa: F401
+from tests.test_api import _new_context
 
 
 def _file(path, size=5):

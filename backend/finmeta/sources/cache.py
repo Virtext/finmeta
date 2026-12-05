@@ -19,14 +19,11 @@ class SqliteCache:
 
     def __init__(self, path):
         self.path = Path(path)
-        # Audit 2026-11-11 "C4": one shared WAL connection per resolved
-        # path, reused across every SqliteCache instance opened against it
-        # -- the TMDb/fanart/OMDb/MDBList clients each construct a fresh
-        # instance per plan build or apply, previously each with its own
-        # one-off connection with neither WAL nor a busy timeout.
+        # Audit C4: one shared WAL connection per resolved path, reused across
+        # every SqliteCache instance (clients construct one per build/apply).
         self._conn = shared_connection(self.path)
-        # Each statement + its commit must be ONE `with` block (audit
-        # 2026-11-11 "C4"): the lock the shared connection wraps is held
+        # Each statement + its commit must be ONE `with` block (audit C4):
+        # the lock the shared connection wraps is held
         # for the whole block, which is what keeps another thread from
         # writing in between this statement and its own commit.
         with self._conn as conn:
@@ -67,14 +64,10 @@ class SqliteCache:
             conn.execute("DELETE FROM cache")
 
     def close(self) -> None:
-        """No-op (audit 2026-11-11 "C4"): ``self._conn`` is the shared
-        connection for this path, not one this instance owns -- every
-        metadata-source client constructs a fresh ``SqliteCache`` and
-        closes it at the end of EVERY plan build/apply (see
-        ``TmdbClient.close`` and friends), so actually closing it here
-        would kill the connection the very next client needs. Closing the
-        shared connection itself is ``finmeta.sqlite_conn``'s job (LRU
-        eviction only)."""
+        """No-op (audit C4): ``self._conn`` is the shared connection for this
+        path, not one this instance owns; clients close their SqliteCache
+        after every build/apply, and closing it here would kill the
+        connection the next client needs. ``finmeta.sqlite_conn`` evicts it."""
 
     def __enter__(self) -> "SqliteCache":
         return self

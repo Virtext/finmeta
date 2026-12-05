@@ -44,6 +44,23 @@ _ITEM_STATE_TABLES = {
 }
 
 
+def _move_to_key(conn: Any, item_id: str, key: str, *, raw_wins: bool) -> None:
+    """Move ``item_id``'s state rows to ``key``. On a clash the newer row wins
+    in timestamped tables; otherwise the raw row if ``raw_wins``, else the key's."""
+    for table, (col, ts) in _ITEM_STATE_TABLES.items():
+        # table/col/ts are hardcoded _ITEM_STATE_TABLES entries, never input.
+        if ts or raw_wins:  # drop the key's row so the raw one moves
+            newer = f" AND r.{ts} > k.{ts}" if ts else ""
+            conn.execute(
+                f"DELETE FROM {table} WHERE item_id=? AND {col} IN ("  # noqa: S608
+                f"SELECT r.{col} FROM {table} r JOIN {table} k ON k.{col}=r.{col}"
+                f" AND k.item_id=? WHERE r.item_id=?{newer})",
+                (key, key, item_id))
+        conn.execute(f"UPDATE OR IGNORE {table} SET item_id=? WHERE item_id=?",  # noqa: S608
+                     (key, item_id))
+        conn.execute(f"DELETE FROM {table} WHERE item_id=?", (item_id,))  # noqa: S608
+
+
 def stable_key(media_type: str, tmdb_id: Any) -> str:
     return f"tmdb:{media_type}:{tmdb_id}"
 
@@ -58,20 +75,13 @@ def _content_sha256(source_ref: str, timeout: float = 30.0, *,
                     allowed_roots: Sequence = ()) -> str:
     """SHA-256 of a candidate ref (local file or remote URL).
 
-    Routed through ``engine.candidate_ref`` (audit 2026-11-11, "A1"/"B5"):
-    this used to be a bare ``httpx.get`` with no host allowlist and a bare
-    ``Path(source_ref)`` with no containment check -- the exact same
-    override ``ref`` ``PUT /api/items/{id}/candidates`` stores with no
-    validation of its own. A PoC against a canary file standing in for
-    ``config/secrets.yml`` confirmed the ref was accepted, hashed, and (once
-    the resulting FileWrite was applied and the file existed inside a
-    ``path_mappings`` root) served back byte-for-byte through
-    ``api/proxy.py``. A ref outside ``allowed_roots`` (or an unapproved
-    remote host) raises ``RefNotAllowed``, which the caller already treats
-    as "do not touch this item's plan" -- see :func:`apply_overrides`. A
-    local ref that IS contained but no longer exists still hashes to empty,
-    same as before this fix -- that is a stale candidate, not a policy
-    violation.
+    Routed through ``engine.candidate_ref`` (audit A1/B5): the override
+    ``ref`` stored by ``PUT /api/items/{id}/candidates`` must never let an
+    arbitrary host or local path (e.g. ``config/secrets.yml``) into a plan.
+    A ref outside ``allowed_roots`` (or an unapproved remote host) raises
+    ``RefNotAllowed``, which :func:`apply_overrides` treats as "do not touch
+    this item's plan". A contained local ref that no longer exists hashes to
+    empty (a stale candidate, not a policy violation).
     """
     if not source_ref.startswith(("http://", "https://")):
         p = candidate_ref.check_local(source_ref, allowed_roots)
@@ -87,8 +97,8 @@ class OverrideStore:
 
     The item key is the stable ``tmdb:<media_type>:<id>`` once the plan
     builder has called :meth:`register` for a server item id, else the raw
-    id. Media servers do not keep item ids: Silo gave the same movie a new id
-    between two runs (2026-12-04), and switching server changes all of them.
+    id. Media servers do not keep item ids (a server can hand the same movie a
+    new id, and switching server changes all of them).
     Every method takes the server's item id and resolves it here.
     """
 
@@ -98,11 +108,9 @@ class OverrideStore:
         self._init()
 
     def _conn(self) -> sqlite3.Connection:
-        """The shared WAL connection for ``self.db_path`` (audit 2026-11-11
-        "C4"). Every call site below uses this as ``with self._conn() as
-        conn:`` -- sqlite3's context manager only commits-or-rolls-back on
-        exit, it never closes, so reusing one shared connection here needed
-        no changes at any call site."""
+        """The shared WAL connection for ``self.db_path`` (audit C4). Used as
+        ``with self._conn() as conn:`` -- sqlite3's context manager only
+        commits or rolls back on exit, it never closes."""
         return shared_connection(self.db_path)
 
     def _init(self) -> None:
@@ -143,7 +151,7 @@ class OverrideStore:
             )
             # 2.4 metadata field locks: the value Finmeta writes for this NFO field
             # instead of the source's (JSON). Finmeta-side only: never Jellyfin's
-            # LockData/LockedFields (a whole-item lock broke new episodes, 2026-11-21).
+            # LockData/LockedFields (a whole-item lock breaks new episodes).
             conn.execute(
                 """CREATE TABLE IF NOT EXISTS field_locks (
                     item_id   TEXT NOT NULL,
@@ -183,9 +191,9 @@ class OverrideStore:
         """Point ``item_id`` at its title's stable key; returns the key.
 
         State still stored under the raw ``item_id`` (written before it was
-        registered) moves to the key. Where the key already has a row, the
-        newer one wins for timestamped tables (it matches the file on disk),
-        the existing one otherwise.
+        registered, i.e. after the server handed out this new id) moves to the
+        key. Where the key already has a row, the newer one wins for
+        timestamped tables (it matches the file on disk), the raw one otherwise.
         """
         if not item_id or tmdb_id is None:
             return item_id
@@ -196,17 +204,7 @@ class OverrideStore:
                 return key
             conn.execute("INSERT OR REPLACE INTO item_keys (item_id, key) VALUES (?,?)",
                          (item_id, key))
-            for table, (col, ts) in _ITEM_STATE_TABLES.items():
-                # table/col/ts are hardcoded _ITEM_STATE_TABLES entries, never input.
-                if ts:  # the raw row is newer: drop the key's row so the raw one moves
-                    conn.execute(
-                        f"DELETE FROM {table} WHERE item_id=? AND {col} IN ("  # noqa: S608
-                        f"SELECT r.{col} FROM {table} r JOIN {table} k ON k.{col}=r.{col}"
-                        f" AND k.item_id=? WHERE r.item_id=? AND r.{ts} > k.{ts})",
-                        (key, key, item_id))
-                conn.execute(f"UPDATE OR IGNORE {table} SET item_id=? WHERE item_id=?",  # noqa: S608
-                             (key, item_id))
-                conn.execute(f"DELETE FROM {table} WHERE item_id=?", (item_id,))  # noqa: S608
+            _move_to_key(conn, item_id, key, raw_wins=True)
         return key
 
     def set(self, item_id: str, kind: str, ref: str, source: Optional[str] = None) -> None:
@@ -247,7 +245,7 @@ class OverrideStore:
                 out[iid] = rows
         return out
 
-    # -- reshuffle counters (S9d4a step 2) -------------------------------
+    # -- reshuffle counters -------------------------------------------------
     def increment_reshuffle(self, item_id: str, kind: str) -> int:
         """Bump the per-(item, kind) counter; returns the new value."""
         item_id = self.key_for(item_id)
@@ -270,7 +268,7 @@ class OverrideStore:
                 (item_id,)).fetchall()
         return {r["kind"]: int(r["count"]) for r in rows}
 
-    # -- per-row plan handlers (S9d4b): skip a kind entirely ---------------
+    # -- per-row plan handlers: skip a kind entirely -----------------------
     def set_skip(self, item_id: str, kind: str) -> None:
         item_id = self.key_for(item_id)
         with self._conn() as conn:
@@ -300,7 +298,7 @@ class OverrideStore:
                 out[iid] = kinds
         return out
 
-    # -- artwork locks (S9d5): pin the candidate picked on an item+kind's --
+    # -- artwork locks: pin the candidate picked on an item+kind's ---------
     # first successful apply, so later runs never re-query sources for it.
     def set_lock(self, item_id: str, kind: str, ref: str, sha256: str) -> None:
         import time
@@ -409,11 +407,11 @@ class OverrideStore:
 
 # -- plan application -------------------------------------------------------
 
-    # -- backup / restore (S11c) -------------------------------------------
+    # -- backup / restore ---------------------------------------------------
     def export_all(self) -> Dict[str, List[Dict[str, Any]]]:
         """Every row of every table, as plain JSON-able dicts.
 
-        These are the operator's artwork decisions -- which candidate was
+        These are the user's artwork decisions -- which candidate was
         picked, which image is locked, which kinds are skipped, how many times
         a poster was reshuffled. They live outside config.yml, so a
         config-only backup would quietly lose all of it.
@@ -435,7 +433,7 @@ class OverrideStore:
         when undoing a mistake.
 
         Unknown tables, unknown columns and keyless rows are ignored rather
-        than trusted: a bundle is a file the operator may have hand-edited.
+        than trusted: a bundle is a file the user may have hand-edited.
         """
         if mode not in ("merge", "replace"):
             raise ValueError(f"unknown mode {mode!r}")
@@ -463,6 +461,15 @@ class OverrideStore:
                         list(keep.values()))
                     count += 1
                 written[table] = count
+            # A bundle from before stable keys stores state under raw server ids
+            # that item_keys already maps: move it, or every read misses it.
+            # Merge keeps a key row made after the backup (raw_wins=False).
+            imported = {r.get("item_id") for t in _ITEM_STATE_TABLES for r in (data.get(t) or [])
+                        if isinstance(r, dict)}
+            for iid in imported - {None}:
+                row = conn.execute("SELECT key FROM item_keys WHERE item_id=?", (iid,)).fetchone()
+                if row and row["key"] != iid:
+                    _move_to_key(conn, iid, row["key"], raw_wins=(mode == "replace"))
         return written
 
 
@@ -512,11 +519,9 @@ def apply_overrides(plan: WritePlan, overrides_by_item: Dict[str, List[Dict[str,
     FileWrites no longer match their on-disk bytes; the changed items are
     re-annotated so their ``status`` reflects the new content (SPEC §10).
 
-    ``allowed_roots`` (audit 2026-11-11, "A1"/"B5"): forwarded to
-    :func:`_content_sha256`. A ref outside policy raises ``RefNotAllowed``,
-    caught by the existing ``except Exception: continue`` below -- the
-    override is silently skipped for this run rather than hashed and
-    written, same outcome as any other unreachable candidate.
+    ``allowed_roots`` (audit A1/B5): forwarded to :func:`_content_sha256`.
+    A ref outside policy raises ``RefNotAllowed`` and the override is skipped
+    for this run, like any other unreachable candidate.
     """
     from finmeta.engine.diff import annotate_items
 
@@ -534,18 +539,11 @@ def apply_overrides(plan: WritePlan, overrides_by_item: Dict[str, List[Dict[str,
                 continue
             existing = by_kind.get(kind)
             if existing is not None and existing.meta.get("overridden"):
-                # S9d4c: plan_builder already folded this override into the
-                # candidate selection at build time (engine.plan_builder.
-                # _apply_candidate_overrides, marked via meta["overridden"])
-                # -- for "poster" specifically, that lets the overlay
-                # compositor render on top of the OVERRIDDEN candidate.
-                # Nothing left to do here; re-hashing the plain ref below
-                # would silently discard that overlay (the actual bug this
-                # guard fixes -- see commit history). Checking meta rather
-                # than source_ref==ref because overlay_file_write points
-                # source_ref at the latest BACKUP once one exists (O7), not
-                # at the override's ref, so a literal ref comparison would
-                # stop matching after the very first apply.
+                # plan_builder already folded this override into the candidate
+                # selection (meta["overridden"]) so the overlay renders on top
+                # of it; re-hashing the plain ref here would discard the
+                # overlay. Checked via meta, not source_ref==ref: source_ref
+                # points at the backup after the first apply (O7).
                 continue
             try:
                 sha = _content_sha256(ref, allowed_roots=allowed_roots)
@@ -587,7 +585,7 @@ def _skip_key(fw: FileWrite) -> str:
 
 
 def apply_skips(plan: WritePlan, skipped_by_item: Dict[str, List[str]]) -> WritePlan:
-    """S9d4b: drop FileWrites for kinds the user skipped per row.
+    """Drop FileWrites for kinds the user skipped per row.
 
     A skipped kind is removed from the item's plan entirely (no file written,
     preview shows no row). Re-stamps status so counts stay honest.

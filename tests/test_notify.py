@@ -12,7 +12,7 @@ import respx
 from finmeta.config.models import NotificationsConfig
 from finmeta.engine import jobs, notify, scan_store
 from finmeta.engine.notify import Message
-from tests.test_api import _new_context, tmp_config  # noqa: F401
+from tests.test_api import _new_context
 
 
 def _ncfg(**kw):
@@ -46,7 +46,8 @@ def test_discord_posts_content():
     route = respx.post(url).mock(return_value=httpx.Response(204))
     with httpx.Client() as c:
         notify.send(_ncfg(), "discord", url, MSG, c)
-    assert json.loads(route.calls.last.request.content) == {"content": "**Finmeta: test**\nhello"}
+    assert json.loads(route.calls.last.request.content) == {"content": "**Finmeta: test**\nhello",
+                                                              "allowed_mentions": {"parse": []}}
 
 
 @respx.mock

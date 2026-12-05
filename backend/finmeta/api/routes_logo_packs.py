@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from finmeta.api.deps import get_ctx
 from finmeta.api.state import AppContext
-from finmeta.engine.logo_packs import (available_pack_names, install_pack,
+from finmeta.engine.logo_packs import (install_pack,
                                        installed_packs, load_pack)
 
 router = APIRouter(prefix="/api/assets/logo-packs", tags=["assets"])
@@ -21,17 +21,6 @@ router = APIRouter(prefix="/api/assets/logo-packs", tags=["assets"])
 def _build_client() -> httpx.Client:
     # Fresh client per request; follow redirects to stay resilient against raw.githubusercontent moves.
     return httpx.Client(follow_redirects=True, timeout=30.0)
-
-
-@router.get("")
-def list_logo_packs(ctx: AppContext = Depends(get_ctx)):
-    """Installed packs on disk + availability of each known pack."""
-    cfg_dir = ctx.config_dir
-    return {
-        "packs": [p["name"] for p in installed_packs(cfg_dir)],
-        "known": available_pack_names(),
-        "detail": installed_packs(cfg_dir),
-    }
 
 
 @router.get("/{name}/status")

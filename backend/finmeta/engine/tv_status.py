@@ -1,4 +1,4 @@
-"""S9g1 (K7a): TV show status from Sonarr data (SPEC_KOMETA.md K7).
+"""K7a: TV show status from Sonarr data (SPEC_KOMETA.md K7).
 
 Clean-room implementation: built only from the feature list in
 SPEC_KOMETA.md K7a and the public Sonarr v3 API (series + episode rows),
@@ -95,27 +95,16 @@ _WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
 
 
 def _fmt_relative(dt: datetime, now: datetime, date_style: str = "relative") -> str:
-    """Operator request (2026-10-21): "today"/"tomorrow" for the next two
-    days, the weekday name for days 2-6 out (within one calendar week, so
-    "Monday" is never ambiguous between this week and next), DD.MM beyond
-    that or for dates in the past (e.g. *_aired statuses).
+    """Date text: "today"/"tomorrow" for the next two days, the weekday name
+    for days 2-6 out (within one calendar week, so "Monday" is never ambiguous), DD.MM
+    beyond that or for dates in the past (e.g. *_aired statuses).
 
-    Uppercased (2026-10-25, operator-reported): the band is drawn as one
-    plain-text line alongside the ALL-CAPS ``STATUS_LABELS`` prefix (e.g.
-    "NEW EPISODE") -- lowercase/title-case here read as noticeably smaller
-    next to that prefix purely from case (no cap-height), not an actual
-    font-size difference. Matching the case makes the whole label read as
-    one size.
+    Uppercased to match the ALL-CAPS ``STATUS_LABELS`` prefix it is drawn
+    next to; mixed case reads as a smaller font.
 
-    Operator request (2026-10-26): offer the plain DD.MM-always behaviour
-    this replaced as a selectable alternative (``date_style="classic"``),
-    not just the new relative wording -- see config ``status_overlay.date_style``.
-
-    Operator request (2026-10-30): a third alternative, ``date_style="weekday"``,
-    always shows the weekday name -- never TODAY/TOMORROW, never a numeric
-    date, even past *_aired dates or dates more than a week out (where the
-    name alone is ambiguous between this week and next -- accepted trade-off,
-    the operator wants names only)."""
+    ``date_style="classic"``: DD.MM always. ``date_style="weekday"``: always
+    the weekday name, never TODAY/TOMORROW or a date, even where the name is
+    ambiguous (accepted trade-off)."""
     if date_style == "classic":
         return _fmt_date(dt) or ""
     if date_style == "weekday":

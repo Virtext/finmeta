@@ -83,11 +83,6 @@ def logout(request: Request, response: Response, ctx: AppContext = Depends(get_c
     return {"ok": True}
 
 
-@router.get("/me")
-def me(ctx: AppContext = Depends(get_ctx)) -> dict:
-    return {"username": ctx.auth.username}
-
-
 class AccountIn(BaseModel):
     current_password: str
     new_username: Optional[str] = None

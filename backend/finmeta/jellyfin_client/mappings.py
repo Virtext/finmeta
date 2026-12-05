@@ -47,9 +47,6 @@ class PathMapper:
     def mappings(self) -> List[PathMapping]:
         return list(self._mappings)
 
-    def is_mapped(self, path: Optional[str]) -> bool:
-        return self.translate(path) is not None
-
     def translate(self, path: Optional[str]) -> Optional[str]:
         """Return the local path for a server path, or None if unmapped."""
         if not path:

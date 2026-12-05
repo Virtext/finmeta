@@ -129,14 +129,6 @@ class TmdbClient:
         """Production company (name, ``logo_path``) -- studio collection posters."""
         return self._get(f"/company/{company_id}", None, self.detail_ttl)
 
-    def season_details(self, series_tmdb_id, season_number, language=None) -> dict:
-        return self._get(f"/tv/{series_tmdb_id}/season/{season_number}",
-                         {"language": language}, self.detail_ttl)
-
-    def episode_details(self, series_tmdb_id, season_number, episode_number, language=None) -> dict:
-        return self._get(f"/tv/{series_tmdb_id}/season/{season_number}/episode/{episode_number}",
-                         {"language": language}, self.detail_ttl)
-
     # -- images ------------------------------------------------------------
     def movie_images(self, tmdb_id, language=None, language_fallback: Optional[Iterable[Optional[str]]] = None,
                      kinds: Iterable[str] = ("poster", "backdrop", "logo")) -> List[Candidate]:

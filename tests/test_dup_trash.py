@@ -351,3 +351,16 @@ def test_confirmation_is_yes_in_any_case_and_nothing_else():
     assert dup_trash.confirmed("yes") and dup_trash.confirmed(" YES ")
     assert not dup_trash.confirmed("") and not dup_trash.confirmed("y")
     assert not dup_trash.confirmed("Example Film 720p.mkv")
+
+
+@pytest.mark.parametrize("status", ["moving", "failed"])
+def test_interrupted_move_can_be_restored(tmp_path, status):
+    # Audit 2026-12-05 #9: a crash between renames left the entry "moving"
+    # (or "failed" after a broken rollback) and restore refused it forever.
+    cmp, root, rm, _ = _setup(tmp_path)
+    cfg = tmp_path / "cfg"
+    m = _go(cmp, rm, root, cfg)
+    m["status"] = status
+    dup_trash._save(cfg, m)
+    restore(cfg, m["id"], {})
+    assert rm.is_file() and dup_trash.load(cfg, m["id"])["status"] == "restored"

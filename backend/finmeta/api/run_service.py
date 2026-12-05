@@ -52,14 +52,10 @@ def submit_run(
     return run_id, None
 
 
-def _scope_args(library: Optional[str], item_id: Optional[str]):
-    return library, item_id
-
-
 def scope_label(library: Optional[str], item_id: Optional[str]) -> str:
     """The canonical scope string: "item:<id>" | "lib:<name>" | "all".
 
-    One spelling for the run log AND the ``runs.scope`` column (S11a), so the
+    One spelling for the run log AND the ``runs.scope`` column, so the
     Activity Center can parse a scope back into a retry.
     """
     if item_id:
@@ -83,19 +79,10 @@ def scope_parts(scope: Optional[str]) -> tuple:
 def _write_plan_json(context: AppContext, plan: WritePlan, run_id: str) -> Path:
     """Write ``plan`` to ``config/runs/plan-<epoch>-<hex>.json``.
 
-    Audit 2026-11-11 "D12": this used to name the file
-    ``plan-<int(time.time())>.json`` -- two runs starting in the same
-    second collided, one plan silently overwriting the other on disk
-    (and ``_do_apply`` duplicated this exact logic inline instead of
-    calling this function, so the bug existed in two places). Reuses
-    ``run_id``'s own ``<epoch>-<hex>`` suffix (``run_id`` is
-    ``run-<epoch>-<hex>``, see ``_new_run_id`` -- the hex half is what
-    actually makes it collision-free) rather than inventing a new one, so
-    the plan file is also directly correlatable to the run it belongs to.
-    The epoch stays the leading, fixed-width component so this still
-    sorts chronologically wherever something orders these filenames as
-    plain strings (``cli/main.py``'s "find the most recent plan" does
-    exactly that, not by mtime) -- only what follows the epoch changed.
+    Reuses ``run_id``'s own ``<epoch>-<hex>`` suffix (audit D12), so two runs
+    in the same second can't collide and the plan file correlates with its
+    run. The epoch leads, so names still sort chronologically as plain
+    strings (``cli/main.py`` finds the most recent plan that way).
     """
     runs_dir = context.config_dir / "runs"
     runs_dir.mkdir(parents=True, exist_ok=True)
@@ -117,13 +104,7 @@ def _set_plan_sha(context: AppContext, run_id: str, plan_sha: str) -> None:
 
 def _progress_logger(db, run_id: str, label: str, every: int = 5):
     """A build_plan ``progress_cb`` that logs every ``every``-th item (and the
-    last one), not every single one -- a plan/apply run used to log exactly
-    ONE line ("started") until it finished, however long that took, with no
-    cap on how many items a single run processes. A large library-wide run
-    with several rating/image sources enabled can legitimately take many
-    minutes; with zero visibility in between, that looked indistinguishable
-    from a hung job (reported live). Throttled so a huge library doesn't
-    turn this into one job-log row per item."""
+    last one), so a long run shows progress without one job-log row per item."""
     def _cb(done: int, total: int) -> None:
         if total and (done == total or done % every == 0):
             log(db, run_id, "info", f"{label} progress {done}/{total}")
@@ -182,7 +163,7 @@ def _do_plan(context: AppContext, run_id: str, cfg: Config,
     fmt_part = _format_counts_summary(plan)
     suffix = (" format=" + fmt_part) if fmt_part else ""
     plan_path = _write_plan_json(context, plan, run_id)
-    # S9d2-fix2 step 6b: provider errors must be visible in the run log.
+    # Provider errors must be visible in the run log.
     for w in getattr(plan, "provider_warnings", []):
         log(db, run_id, "warn",
             f"provider warning: {w.provider} — {w.error} ({w.count} item(s) affected)")
@@ -214,8 +195,7 @@ def _do_apply(context: AppContext, run_id: str, cfg: Config,
         # INSERT-only); apply_plan would double-insert, so record the sha here.
         _set_plan_sha(context, run_id,
                       hashlib.sha256(plan.to_json().encode()).hexdigest()[:16])
-        # Was hardcoded to "lib:..." even for an item-scoped apply (every
-        # webhook/fix run), which read as a whole-library run in the log.
+        # Scope reflects an item-scoped apply too (webhook/fix runs).
         log(db, run_id, "info", f"apply started scope={scope}")
         apply_plan(
             plan, run_id, cfg, jf, tmdb,

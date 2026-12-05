@@ -15,9 +15,8 @@ import { navigate, useHashPath } from './router';
 // Per SPEC_S14_UI.md §4's own IA table ("HealthPage -> Overview summary
 // cards + a Health section under Activity, keeping its own deep link"),
 // this is exactly where it was always meant to end up -- so this wraps
-// the SAME shared HealthPage.tsx legacy already uses (S14 §4b: shared,
-// not duplicated) rather than re-implementing its describe()/detailLines()/
-// GROUP_LABELS logic a second time for no functional gain.
+// the shared HealthPage.tsx rather than re-implementing its describe()/
+// detailLines()/GROUP_LABELS logic a second time for no functional gain.
 //
 // 2026-11-28, operator-requested: one page per check group (/health/<group>,
 // listed under Health in the sidebar) instead of one long list that only

@@ -46,11 +46,8 @@ def _artwork_kinds(lib) -> list:
         if getattr(art, k, False):
             kinds.append(k)
     # season_posters: one group per season, see season_candidates.
-    # episode_thumbs is Reserved (config/models.py TvArtwork.episode_thumbs'
-    # own help text: "Finmeta does not write episode thumbnails yet") --
-    # plan_builder has no write path for this kind, so offering it here
-    # let an operator pick a candidate that then silently went nowhere.
-    # SPEC_S13.md S13b item 5.
+    # episode_thumbs is reserved: plan_builder has no write path for it, so
+    # a pick would silently go nowhere.
     if lib.theme_song:
         kinds.append("theme_song")
     return kinds
@@ -63,17 +60,10 @@ def _default_candidates_provider(
     match = match_item(item, tmdb, mt, cfg.language)
     if match.tmdb_id is None:
         return {}, None
-    # Must be the SAME resolution plan_builder.build_plan uses (path-prefix
-    # match against this item's real Jellyfin library, see
-    # _resolve_item_library's docstring) -- this used to be a much cruder
-    # "first configured library of the right movies/tvshows type", which
-    # silently picked the WRONG library's artwork-kind settings whenever
-    # more than one library of that type was configured (not a contrived
-    # case: reported live with three tvshows-type libraries configured at
-    # once). Candidates for a kind that library doesn't actually enable
-    # (or candidates computed using a DISABLED library's empty kind list)
-    # never show up -- looked exactly like "poster/backdrop/logo won't load
-    # at all" for any library that wasn't the one this happened to pick.
+    # Must be the SAME library resolution plan_builder.build_plan uses
+    # (path-prefix match, see _resolve_item_library); "first library of the
+    # right type" picks the wrong artwork-kind settings when several
+    # libraries of one type are configured.
     _, lib = _resolve_item_library(item, jf, cfg)
     kinds = _artwork_kinds(lib) if lib is not None else []
     lang, fallback = _artwork_langs(tmdb, "movie" if mt == "movie" else "tv", match.tmdb_id,
@@ -140,9 +130,9 @@ def candidates(item_id: str, ctx: AppContext = Depends(get_ctx)) -> dict:
             pass
 
     out = []
-    # S9d5: kinds the plan/apply pipeline has locked (first successful
-    # apply) -- it skips source resolution for these entirely; shown here so
-    # the operator knows reshuffle/override is the only way to change them.
+    # Kinds the plan/apply pipeline has locked (first successful apply) --
+    # it skips source resolution for these entirely; shown here so the user
+    # knows reshuffle/override is the only way to change them.
     locked_kinds = sorted(k for k in by_kind if ctx.overrides.get_lock(item_id, k))
     for kind, lst in by_kind.items():
         ovr = ctx.overrides.get(item_id, kind)
@@ -218,21 +208,13 @@ def select_candidate(item_id: str, body: CandidateSelection,
     try:
         ctx.set_candidate(item_id, body.kind, body.ref, body.source)
     except RefNotAllowed as exc:
-        # The ref violates engine.candidate_ref's policy (audit 2026-11-11
-        # "A1") -- never stored. 422, not 403/404: this is a malformed
-        # request, not a resource-existence question, and the UI only ever
-        # builds this ref from refs it got out of the plan/candidates API
-        # itself, so a legitimate client should never hit this.
+        # The ref violates engine.candidate_ref's policy (audit A1) -- never
+        # stored. 422: a malformed request; a legitimate client only sends refs
+        # it got from the plan/candidates API.
         raise HTTPException(status_code=422, detail=f"candidate ref not allowed: {exc}") from exc
-    # Without this, ctx.get_plan() right below returns whatever this item's
-    # plan was cached as BEFORE the override above was set (AppContext.get_plan
-    # keys its cache on (generation, scope) and a bare override write never
-    # bumps the generation) -- the response (and so the UI, which renders
-    # straight from it) silently kept showing the old selection. The three
-    # sibling override endpoints (skip_kind, unskip_kind, reshuffle, all
-    # below) already call this; this one was the one missing it. Reported
-    # live: "clicking poster/backdrop/logo candidates doesn't switch
-    # anything, even with dry_run off."
+    # An override write doesn't bump the plan cache generation, so without
+    # this get_plan() below returns the stale pre-override selection (the
+    # sibling override endpoints below do the same).
     ctx.invalidate_plans()
     try:
         plan = ctx.get_plan(item_id=item_id)
@@ -253,7 +235,7 @@ class SkipKindsRequest(BaseModel):
 @router.post("/items/{item_id}/skip-kinds")
 def skip_kind(item_id: str, body: SkipKindsRequest,
               ctx: AppContext = Depends(get_ctx)) -> dict:
-    """S9d4b per-row handler: skip a file kind for this item.
+    """Per-row handler: skip a file kind for this item.
 
     The kind is dropped from the plan (no file written) until unskipped.
     """
@@ -266,7 +248,7 @@ def skip_kind(item_id: str, body: SkipKindsRequest,
 @router.delete("/items/{item_id}/skip-kinds/{kind}")
 def unskip_kind(item_id: str, kind: str,
                 ctx: AppContext = Depends(get_ctx)) -> dict:
-    """S9d4b per-row handler: undo a skip for this item/kind."""
+    """Per-row handler: undo a skip for this item/kind."""
     removed = ctx.overrides.clear_skip(item_id, kind)
     ctx.invalidate_plans()
     return {"ok": True, "item_id": item_id, "kind": kind,
@@ -334,15 +316,12 @@ class ReshuffleRequest(BaseModel):
 @router.post("/items/{item_id}/reshuffle")
 def reshuffle(item_id: str, body: ReshuffleRequest,
               ctx: AppContext = Depends(get_ctx)) -> dict:
-    """S9d4a step 2: bump per-kind reshuffle counters so the deterministic
-    ``random_top_n`` preset picks a different candidate on re-plan.
+    """Bump per-kind reshuffle counters so the deterministic ``random_top_n``
+    preset picks a different candidate on re-plan.
 
-    S9d5 ("re-pick once", built on top of this existing endpoint per
-    CLAUDE.md): also clears any artwork lock for the kind. Once an item+kind
-    has been successfully applied, it is locked (``OverrideStore.set_lock``)
-    and ``engine.plan_builder`` skips source resolution for it entirely --
-    bumping the counter alone would have no visible effect without also
-    breaking that lock so the next plan/apply actually re-resolves.
+    Also clears any artwork lock for the kind ("re-pick once"): a locked
+    item+kind skips source resolution entirely, so bumping the counter alone
+    would have no visible effect.
     """
     counts = {}
     for kind in body.kinds:
@@ -371,14 +350,8 @@ def proxy(token: str, ctx: AppContext = Depends(get_ctx)) -> Response:
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"upstream fetch failed: {exc}") from exc
     # A token is a deterministic encoding of (kind, ref) -- the same token
-    # always resolves to the same bytes, so it's safe (and was previously
-    # missing entirely) to let the browser cache it instead of re-fetching
-    # on every render. Candidate grids can carry 50-100+ live-proxied
-    # thumbnails (see CandidatePicker.tsx); with zero cache headers, any
-    # re-render that remounts an <img> (switching tabs, selecting another
-    # candidate and getting the list back, etc.) re-fetched every one of
-    # them from scratch -- reported live as thumbnails visibly reloading/
-    # "jumping" every time something nearby changed.
+    # always resolves to the same bytes, so the browser may cache it; candidate
+    # grids carry 50-100+ thumbnails that would otherwise reload on every remount.
     return Response(content=data, media_type=ctype,
                     headers={"Cache-Control": "public, max-age=86400"})
 
@@ -387,16 +360,11 @@ def proxy(token: str, ctx: AppContext = Depends(get_ctx)) -> Response:
 def proxy_overlay(digest: str, ctx: AppContext = Depends(get_ctx)) -> Response:
     """Serve the rendered-overlay bytes for a poster ``FileWrite``'s content_sha256.
 
-    The plain ``/proxy/{token}`` route above serves ``source_ref``, which
-    ``engine.overlay.overlay_file_write`` deliberately keeps pointed at the
-    PRE-overlay original (O7: so a later re-run never composites badges onto
-    an already-overlaid image). That means the UI's poster preview was
-    showing the un-overlaid candidate even right after a real Apply had
-    written the overlaid version to disk -- reported live 2026-10-31. The
-    overlaid bytes themselves are already cached by this exact digest during
-    ``build_plan`` (every poster ``FileWrite``'s ``content_sha256`` IS an
-    overlay-cache key); this route is the read side of that same cache, not
-    a new render path.
+    ``/proxy/{token}`` serves ``source_ref``, which deliberately points at the
+    PRE-overlay original (O7), so the UI needs this to show the overlaid
+    poster. Every poster ``content_sha256`` is an overlay-cache key written
+    during ``build_plan``; this is the read side of that cache, not a new
+    render path.
     """
     if not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise HTTPException(status_code=404, detail="bad digest")

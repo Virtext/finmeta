@@ -180,3 +180,35 @@ class TestPlanBuilderUsesStableKey:
         assert "poster" not in queried
         assert {f.kind: f for f in plan_item.files}["poster"].source_ref == locked
         assert store.key_for(item.id) == "tmdb:movie:155"
+
+
+class TestAudit20261205:
+    def test_state_written_under_a_new_id_before_register_wins(self, tmp_path):
+        # #10: Silo hands out a new id; the user re-picks / rotation bumps the
+        # counter before the next plan registers it. That newer intent must win.
+        s = _store(tmp_path)
+        s.register("old", "movie", 603)
+        s.set("old", "poster", "first-pick", "tmdb")
+        s.set("new", "poster", "fresh-pick", "tmdb")
+        s.increment_reshuffle("new", "poster")
+        s.register("new", "movie", 603)
+        assert s.get("new", "poster")["ref"] == "fresh-pick"
+        assert s.reshuffle_counts("new") == {"poster": 1}
+
+    def test_merge_import_of_pre_stable_key_rows_reaches_the_key(self, tmp_path):
+        # #11: a bundle from before 2.4.3 keys rows by raw server ids that
+        # item_keys already maps; the merge must move them onto the key.
+        s = _store(tmp_path)
+        s.register("srv1", "movie", 603)
+        s.import_all({"overrides": [{"item_id": "srv1", "kind": "poster", "ref": "u9", "source": "tmdb"}]})
+        assert s.get("srv1", "poster")["ref"] == "u9"
+        assert s.get("srv-new", "poster") is None
+        s.register("srv-new", "movie", 603)
+        assert s.get("srv-new", "poster")["ref"] == "u9"
+
+    def test_merge_import_keeps_a_newer_key_row(self, tmp_path):
+        s = _store(tmp_path)
+        s.register("srv1", "movie", 603)
+        s.set("srv1", "poster", "made-after-backup", "tmdb")
+        s.import_all({"overrides": [{"item_id": "srv1", "kind": "poster", "ref": "old", "source": "tmdb"}]})
+        assert s.get("srv1", "poster")["ref"] == "made-after-backup"

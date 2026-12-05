@@ -73,7 +73,7 @@ def activity(
             "warnings": extra.get("warnings", 0),
             "last_error": ctx.redact(extra["last_error"])
                           if extra.get("last_error") else None,
-            # A row from before S11a has no recorded action, so there is
+            # A row from an older version has no recorded action, so there is
             # nothing to resubmit -- the UI disables Retry on these.
             "retryable": bool(row.get("action")),
         })
@@ -125,9 +125,8 @@ def _schedules(ctx: AppContext) -> List[Dict[str, Any]]:
 
 @router.post("/activity/active/cancel")
 def cancel_active_run(ctx: AppContext = Depends(get_ctx)) -> dict:
-    """Force-release the single run slot (operator-requested 2026-11-10: a
-    stuck apply left the operator with no way to get past it -- the queue
-    had a bulk clear already, but the run actually IN PROGRESS did not).
+    """Force-release the single run slot (a stuck apply otherwise blocks
+    every later run).
 
     This is NOT a real cancellation -- the worker thread has no
     cancellation point (same limitation ``clear_queues()`` documents) and
@@ -187,7 +186,7 @@ def retry_run(run_id: str, ctx: AppContext = Depends(get_ctx)) -> dict:
 
 @router.delete("/activity/queued")
 def clear_queued(ctx: AppContext = Depends(get_ctx)) -> dict:
-    """Drop every pending item/library run (operator-requested 2026-11-10).
+    """Drop every pending item/library run.
 
     A bulk fix can queue far more single-item runs than dropping them one
     at a time is a realistic way to undo. The run already in progress is

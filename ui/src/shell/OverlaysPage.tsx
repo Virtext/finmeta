@@ -70,14 +70,13 @@ const DEFAULT_BASE: BaseDoc = {
   radius: 12, ribbon_text: null, status_colors: {},
 };
 
-// A legacy single-value key (ENGINE_KEYS in OverlaysEditor.tsx) kept in old
+// A legacy single-value key kept in old
 // configs that predate ELEMENT_ORDER's current names -- no control here
 // offers to turn it on or off, so a profile that still has it must keep it
 // on save rather than silently losing it.
 const LEGACY_RATING_KEY = 'rating';
 
-// Build the preview payload's `elements` -- same filtering as
-// OverlaysEditor.tsx's buildPayloadStyle: only enabled elements, and only
+// Build the preview payload's `elements`: only enabled elements, and only
 // their non-default fields, since the preview endpoint's `style` REPLACES
 // `elements` wholesale rather than merging per-element.
 function buildElementsPayload(draftStyle: Record<string, DocElementState>): Record<string, Record<string, unknown>> {
@@ -210,15 +209,16 @@ export function OverlaysPage(): React.ReactElement {
   // library's list loads (they put a Movies title under a Shows profile).
   useEffect(() => { setItemResults([]); }, [previewLibrary]);
 
-  // Item search, debounced -- mirrors OverlaysEditor's own preview picker.
+  // Item search, debounced.
   useEffect(() => {
     if (!previewLibrary) { setItemResults([]); return; }
+    let stale = false;
     const t = window.setTimeout(() => {
       getItemsLight(previewLibrary, { limit: 20, offset: 0, search: itemSearch || undefined })
-        .then((d) => setItemResults(d.items))
-        .catch(() => setItemResults([]));
+        .then((d) => { if (!stale) setItemResults(d.items); })
+        .catch(() => { if (!stale) setItemResults([]); });
     }, 300);
-    return () => window.clearTimeout(t);
+    return () => { stale = true; window.clearTimeout(t); };
   }, [previewLibrary, itemSearch]);
 
   const load = useCallback(() => {
@@ -450,8 +450,7 @@ export function OverlaysPage(): React.ReactElement {
       .catch((e: any) => push({ message: e?.message ?? 'Could not delete.', tone: 'danger' }));
   };
 
-  // Debounced live preview -- sends the FULL doc (base + elements), same as
-  // OverlaysEditor's own buildPayloadStyle(doc) call, since the preview
+  // Debounced live preview -- sends the FULL doc (base + elements), since the preview
   // endpoint replaces each top-level style key wholesale rather than
   // merging it field-by-field.
   useEffect(() => {

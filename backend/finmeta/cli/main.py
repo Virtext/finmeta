@@ -176,13 +176,9 @@ def cmd_undo(args: argparse.Namespace) -> int:
     from finmeta.engine.runs import undo
 
     config_dir = Path(args.config).parent
-    # Audit 2026-11-11 "B2": undo() itself now falls back to a best-effort
-    # reconstruction from config/backups/<run_id>/ when there is no
-    # manifest, instead of raising -- so this no longer pre-checks
-    # load_manifest and bails before even calling it (which used to skip
-    # that fallback entirely, the only real caller of undo() never
-    # exercising it). A genuinely empty/unknown run_id still reports
-    # nothing-to-undo via UndoResult.unrecoverable_note below.
+    # undo() falls back to a best-effort reconstruction from backups when
+    # there is no manifest (audit B2), so don't pre-check load_manifest; an
+    # unknown run_id reports nothing-to-undo via unrecoverable_note below.
     result = undo(args.run_id, config_dir=config_dir, force=args.force)
     if result.incomplete:
         print(f"warning: {result.unrecoverable_note}", file=sys.stderr)
@@ -194,7 +190,7 @@ def cmd_undo(args: argparse.Namespace) -> int:
     print(f"deleted:  {len(result.deleted)}")
     for p in result.deleted:
         print(f"  - {p}")
-    # audit 2026-11-11 "B3": paths whose current content matched neither
+    # Audit B3: paths whose current content matched neither
     # what this run wrote nor the backed-up original -- something else
     # changed them since, so they were left alone.
     if result.skipped:

@@ -9,12 +9,20 @@ from __future__ import annotations
 from typing import List, Sequence
 
 from finmeta.jellyfin_client.client import JellyfinClient
+from finmeta.jellyfin_client.types import Item
 
 
 def top_rated_item_ids(
     jf: JellyfinClient, library: str, item_count: int, item_types: Sequence[str],
 ) -> List[str]:
     """IDs of the ``item_count`` highest-``CommunityRating`` items in ``library``."""
+    return [it.id for it in top_rated_items(jf, library, item_count, item_types)]
+
+
+def top_rated_items(
+    jf: JellyfinClient, library: str, item_count: int, item_types: Sequence[str],
+) -> List[Item]:
+    """The ``item_count`` highest-``CommunityRating`` items in ``library``."""
     jf_lib = jf.get_library(library)
     if jf_lib is None:
         return []
@@ -28,7 +36,7 @@ def top_rated_item_ids(
     ))
     rated = [it for it in items if it.community_rating is not None]
     rated.sort(key=lambda it: it.community_rating, reverse=True)
-    return [it.id for it in rated[:item_count]]
+    return rated[:item_count]
 
 
-__all__ = ["top_rated_item_ids"]
+__all__ = ["top_rated_item_ids", "top_rated_items"]

@@ -22,12 +22,9 @@ import hashlib
 from PIL import Image
 import io
 
-from finmeta.engine.overlay import TextBadge, overlay_file_write
+from _overlay_helpers import text_render
+from finmeta.engine.overlay import overlay_file_write
 from finmeta.engine.runs import backup
-from finmeta.config.models import OverlayStyle
-
-STYLE = OverlayStyle(position="bottom_left", margin=10, font_size=20,
-                     bg="#000000B0", fg="#FFFFFF", radius=4)
 
 
 def _poster(color=(10, 20, 30)) -> bytes:
@@ -51,7 +48,7 @@ def test_three_successive_applies_all_composite_from_the_true_original(tmp_path)
     # No backup exists yet -- renders straight from the on-disk original.
     fw1 = overlay_file_write(
         target_path=target, candidate_bytes=true_original, candidate_ref=str(target),
-        badges=[TextBadge(text="v1")], style=STYLE, config_dir=config_dir,
+        render_fn=text_render("v1"), config_dir=config_dir,
     )
     # Apply 1 executes: backs up the pre-write (true original) state, then
     # overwrites with its own (here, stand-in) output.
@@ -62,7 +59,7 @@ def test_three_successive_applies_all_composite_from_the_true_original(tmp_path)
     # exists (run1 = the true original) -- must render from THAT.
     fw2 = overlay_file_write(
         target_path=target, candidate_bytes=true_original, candidate_ref=str(target),
-        badges=[TextBadge(text="v2")], style=STYLE, config_dir=config_dir,
+        render_fn=text_render("v2"), config_dir=config_dir,
     )
     # Apply 2 executes: backs up what's on disk right NOW -- run 1's own
     # output -- then overwrites with its own output. This must NOT become
@@ -74,7 +71,7 @@ def test_three_successive_applies_all_composite_from_the_true_original(tmp_path)
     # already-overlaid output). Must still pick run1, not the newer run2.
     fw3 = overlay_file_write(
         target_path=target, candidate_bytes=true_original, candidate_ref=str(target),
-        badges=[TextBadge(text="v3")], style=STYLE, config_dir=config_dir,
+        render_fn=text_render("v3"), config_dir=config_dir,
     )
 
     # Every single one of the three renders must have been built from the
@@ -107,7 +104,7 @@ def test_a_manual_candidate_override_renders_from_the_new_candidate_not_a_stale_
     # Apply 1 (auto-picked candidate): backs up the true original.
     overlay_file_write(
         target_path=target, candidate_bytes=original, candidate_ref="auto-candidate",
-        badges=[TextBadge(text="v1")], style=STYLE, config_dir=config_dir,
+        render_fn=text_render("v1"), config_dir=config_dir,
     )
     backup("run1", target, config_dir=config_dir)
     target.write_bytes(b"RUN1-OUTPUT-PLACEHOLDER")
@@ -116,7 +113,7 @@ def test_a_manual_candidate_override_renders_from_the_new_candidate_not_a_stale_
     new_candidate = _poster((200, 100, 50))
     fw = overlay_file_write(
         target_path=target, candidate_bytes=new_candidate, candidate_ref="https://example/new.jpg",
-        badges=[TextBadge(text="v2")], style=STYLE, config_dir=config_dir,
+        render_fn=text_render("v2"), config_dir=config_dir,
         is_override=True,
     )
 

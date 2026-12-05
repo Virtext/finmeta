@@ -104,7 +104,7 @@ def test_field_sources_rejects_unknown_provider():
 
 def test_compute_ratings_jellyfin_only(ctx):
     """When omdb is not in sources, ratings come from jellyfin item."""
-    from finmeta.engine.plan_builder import _compute_ratings
+    from finmeta.engine.plan_builder import compute_ratings
     from finmeta.jellyfin_client.types import Item
 
     item = Item(
@@ -113,7 +113,7 @@ def test_compute_ratings_jellyfin_only(ctx):
     )
     # no omdb in sources
     sources = {}
-    ratings = _compute_ratings(item, None, sources, ctx.config)
+    ratings = compute_ratings(item, None, sources, ctx.config)["values"]
     # rating_imdb: [mdblist, omdb, imdb_datasets, jellyfin] → jellyfin community_rating=8.5
     assert ratings["imdb"] == 8.5
     # rating_rt_critic: [mdblist, omdb, jellyfin] → jellyfin critic_rating=72.0
@@ -124,7 +124,7 @@ def test_compute_ratings_jellyfin_only(ctx):
 
 def test_compute_ratings_omdb_overrides_jellyfin(ctx):
     """When omdb has a value, it wins over jellyfin (rating_imdb precedence)."""
-    from finmeta.engine.plan_builder import _compute_ratings
+    from finmeta.engine.plan_builder import compute_ratings
     from finmeta.jellyfin_client.types import Item
 
     item = Item(
@@ -138,7 +138,7 @@ def test_compute_ratings_omdb_overrides_jellyfin(ctx):
             return {"imdb": 9.3, "rt_critic": 98.0, "metacritic": 82.0}
 
     sources = {"omdb": FakeOmdb()}
-    ratings = _compute_ratings(item, None, sources, ctx.config)
+    ratings = compute_ratings(item, None, sources, ctx.config)["values"]
     # rating_imdb: [mdblist, omdb, imdb_datasets, jellyfin] → omdb=9.3 wins
     assert ratings["imdb"] == 9.3
     # rating_rt_critic: [mdblist, omdb, jellyfin] → omdb=98.0 wins (omdb is first)
@@ -149,22 +149,22 @@ def test_compute_ratings_omdb_overrides_jellyfin(ctx):
 
 def test_compute_ratings_tmdb_detail(ctx):
     """TMDb rating is included when details are available."""
-    from finmeta.engine.plan_builder import _compute_ratings
+    from finmeta.engine.plan_builder import compute_ratings
     from finmeta.jellyfin_client.types import Item
 
     item = Item(id="1", name="Test", type="Movie")
     details = {"vote_average": 7.8}
-    ratings = _compute_ratings(item, details, {}, ctx.config)
+    ratings = compute_ratings(item, details, {}, ctx.config)["values"]
     assert ratings["tmdb"] == 7.8
 
 
 def test_compute_ratings_missing_values_are_none(ctx):
     """Missing jellyfin ratings → None in output."""
-    from finmeta.engine.plan_builder import _compute_ratings
+    from finmeta.engine.plan_builder import compute_ratings
     from finmeta.jellyfin_client.types import Item
 
     item = Item(id="1", name="Test", type="Movie")  # no ratings
-    ratings = _compute_ratings(item, None, {}, ctx.config)
+    ratings = compute_ratings(item, None, {}, ctx.config)["values"]
     assert ratings["imdb"] is None
     assert ratings["rt_critic"] is None
     assert ratings["metacritic"] is None
@@ -176,7 +176,7 @@ def test_compute_ratings_fallback_same_scale(ctx):
     mdblist supplies imdb (0-10) but no rt_critic; omdb supplies rt_critic
     (0-100). The fallback must keep each field on its own scale.
     """
-    from finmeta.engine.plan_builder import _compute_ratings
+    from finmeta.engine.plan_builder import compute_ratings
     from finmeta.jellyfin_client.types import Item
 
     item = Item(
@@ -194,7 +194,7 @@ def test_compute_ratings_fallback_same_scale(ctx):
             return {"imdb": 9.3, "rt_critic": 95.0, "metacritic": 78.0}
 
     sources = {"mdblist": FakeMdblist(), "omdb": FakeOmdb()}
-    ratings = _compute_ratings(item, None, sources, ctx.config)
+    ratings = compute_ratings(item, None, sources, ctx.config)["values"]
     # rating_imdb: [mdblist, omdb, ...] -> mdblist wins (8.9), on 0-10 scale
     assert ratings["imdb"] == 8.9
     # rating_rt_critic: [mdblist, omdb, ...] -> mdblist None, falls back to omdb 95.0 (0-100)
@@ -206,7 +206,7 @@ def test_compute_ratings_fallback_same_scale(ctx):
 
 def test_compute_ratings_skips_disabled_provider(ctx):
     """A provider listed in field_sources but absent from sources is skipped."""
-    from finmeta.engine.plan_builder import _compute_ratings
+    from finmeta.engine.plan_builder import compute_ratings
     from finmeta.jellyfin_client.types import Item
 
     item = Item(
@@ -221,14 +221,14 @@ def test_compute_ratings_skips_disabled_provider(ctx):
 
     # mdblist is NOT in sources (disabled/unconfigured) -> skipped; falls to jellyfin
     sources = {}
-    ratings = _compute_ratings(item, None, sources, ctx.config)
+    ratings = compute_ratings(item, None, sources, ctx.config)["values"]
     # rating_imdb: [mdblist(skipped), omdb(absent), imdb_datasets(absent), jellyfin] -> 7.5
     assert ratings["imdb"] == 7.5
 
 
 def test_compute_ratings_normalizes_provider_scale(ctx):
     """Provider values are normalised to the canonical field scale."""
-    from finmeta.engine.plan_builder import _compute_ratings, _to_scale
+    from finmeta.engine.plan_builder import compute_ratings, _to_scale
     from finmeta.jellyfin_client.types import Item
 
     # string forms
@@ -245,7 +245,7 @@ def test_compute_ratings_normalizes_provider_scale(ctx):
             return {"imdb": 9.1, "rt_critic": 96.0, "metacritic": None}
 
     sources = {"omdb": FakeOmdb()}
-    ratings = _compute_ratings(item, None, sources, ctx.config)
+    ratings = compute_ratings(item, None, sources, ctx.config)["values"]
     assert ratings["imdb"] == 9.1
     assert ratings["rt_critic"] == 96.0
 
@@ -294,18 +294,6 @@ def test_compute_ratings_jellyfin_source_label(ctx):
     out = compute_ratings(item, None, {}, ctx.config)
     assert out["values"]["imdb"] == 8.5 and out["sources"]["imdb"] == "jellyfin"
     assert out["values"]["rt_critic"] == 72.0 and out["sources"]["rt_critic"] == "jellyfin"
-
-
-def test_compute_ratings_legacy_wrapper_returns_values(ctx):
-    """_compute_ratings keeps its old Dict[str, Optional[float]] contract."""
-    from finmeta.engine.plan_builder import _compute_ratings
-    from finmeta.jellyfin_client.types import Item
-
-    item = Item(id="1", name="Test", type="Movie", community_rating=8.5)
-    ratings = _compute_ratings(item, None, {}, ctx.config)
-    assert ratings == {"imdb": 8.5, "rt_critic": None, "rt_audience": None,
-                       "metacritic": None, "tmdb": None, "trakt": None,
-                       "letterboxd": None}
 
 
 def test_compute_ratings_calls_each_provider_at_most_once(ctx):

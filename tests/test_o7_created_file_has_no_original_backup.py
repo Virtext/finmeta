@@ -27,14 +27,11 @@ import io
 
 from PIL import Image
 
-from finmeta.config.models import OverlayStyle
-from finmeta.engine.overlay import TextBadge, overlay_file_write
+from _overlay_helpers import text_render
+from finmeta.engine.overlay import overlay_file_write
 from finmeta.engine.runs import (
     Manifest, RunFile, backup, created_by_finmeta, find_original_backup, record,
 )
-
-STYLE = OverlayStyle(position="bottom_left", margin=10, font_size=20,
-                     bg="#000000B0", fg="#FFFFFF", radius=4)
 
 
 def _poster(color=(10, 20, 30)) -> bytes:
@@ -167,7 +164,7 @@ def test_three_applies_on_a_finmeta_created_poster_never_stack(tmp_path):
     # Apply 1: nothing on disk yet -> create, no backup.
     fw1 = overlay_file_write(
         target_path=target, candidate_bytes=candidate, candidate_ref="https://tmdb/x.jpg",
-        badges=[TextBadge(text="v1")], style=STYLE, config_dir=config_dir,
+        render_fn=text_render("v1"), config_dir=config_dir,
     )
     assert fw1.meta["lock_sha256"] == candidate_sha
     target.write_bytes(b"RUN1-OUTPUT-PLACEHOLDER")
@@ -176,7 +173,7 @@ def test_three_applies_on_a_finmeta_created_poster_never_stack(tmp_path):
     # Apply 2: overlay settings changed -> overwrite, backs up run 1's output.
     fw2 = overlay_file_write(
         target_path=target, candidate_bytes=candidate, candidate_ref="https://tmdb/x.jpg",
-        badges=[TextBadge(text="v2")], style=STYLE, config_dir=config_dir,
+        render_fn=text_render("v2"), config_dir=config_dir,
     )
     assert fw2.meta["lock_sha256"] == candidate_sha, "run 2 must render from the candidate"
     backup("run-200-bbbbbb", target, config_dir=config_dir)
@@ -188,7 +185,7 @@ def test_three_applies_on_a_finmeta_created_poster_never_stack(tmp_path):
     # Finmeta's own output, not an original.
     fw3 = overlay_file_write(
         target_path=target, candidate_bytes=candidate, candidate_ref="https://tmdb/x.jpg",
-        badges=[TextBadge(text="v2")], style=STYLE, config_dir=config_dir,
+        render_fn=text_render("v2"), config_dir=config_dir,
     )
     assert fw3.meta["lock_sha256"] == candidate_sha, "run 3 rendered from a prior output"
     assert fw3.source_ref == "https://tmdb/x.jpg"
@@ -213,7 +210,7 @@ def test_pruned_create_manifest_falls_back_to_the_locked_clean_base(tmp_path):
 
     fw = overlay_file_write(
         target_path=target, candidate_bytes=candidate, candidate_ref="https://tmdb/x.jpg",
-        badges=[TextBadge(text="v2")], style=STYLE, config_dir=config_dir,
+        render_fn=text_render("v2"), config_dir=config_dir,
         clean_sha256=clean_sha,
     )
     assert fw.source_ref == "https://tmdb/x.jpg"
@@ -224,7 +221,7 @@ def test_pruned_create_manifest_falls_back_to_the_locked_clean_base(tmp_path):
     backup("run-100-aaaaaa", target, config_dir=config_dir)
     fw2 = overlay_file_write(
         target_path=target, candidate_bytes=_poster((0, 0, 200)), candidate_ref="https://tmdb/y.jpg",
-        badges=[TextBadge(text="v2")], style=STYLE, config_dir=config_dir,
+        render_fn=text_render("v2"), config_dir=config_dir,
         clean_sha256=clean_sha,
     )
     assert fw2.meta["lock_sha256"] == clean_sha
@@ -248,18 +245,17 @@ def test_unlocked_remote_candidate_is_not_swapped_for_a_backup(tmp_path):
 
     fw = overlay_file_write(
         target_path=target, candidate_bytes=candidate, candidate_ref="https://tmdb/new.jpg",
-        badges=[TextBadge(text="v2")], style=STYLE, config_dir=config_dir,
+        render_fn=text_render("v2"), config_dir=config_dir,
     )
     assert fw.source_ref == "https://tmdb/new.jpg"
     assert fw.meta["lock_sha256"] == hashlib.sha256(candidate).hexdigest()
 
 
 def test_rendered_posters_carry_the_overlay_mark():
-    from finmeta.engine.overlay import has_overlay_mark, render_poster
+    from finmeta.engine.overlay import has_overlay_mark
     from finmeta.engine.overlay_render import render_overlay_jpeg
     clean = _poster()
     assert not has_overlay_mark(clean)
-    assert has_overlay_mark(render_poster(clean, [TextBadge(text="4K")], STYLE))
     assert has_overlay_mark(render_overlay_jpeg(clean, {}))
     assert not has_overlay_mark(b"not an image")
 
@@ -267,18 +263,17 @@ def test_rendered_posters_carry_the_overlay_mark():
 def test_marked_backup_is_never_the_base_even_when_the_lock_matches(tmp_path):
     """A lock taken from an already-overlaid base (the 2026-12-04 doubled
     movie) matches that backup's hash; the mark still vetoes it."""
-    from finmeta.engine.overlay import render_poster
     config_dir = tmp_path / "config"
     target = tmp_path / "media" / "poster.jpg"
     target.parent.mkdir(parents=True)
-    overlaid = render_poster(_poster((200, 0, 0)), [TextBadge(text="old")], STYLE)
+    overlaid = text_render("old")(_poster((200, 0, 0)))
     target.write_bytes(overlaid)
     backup("run-200-bbbbbb", target, config_dir=config_dir)
     candidate = _poster((10, 20, 30))
 
     fw = overlay_file_write(
         target_path=target, candidate_bytes=candidate, candidate_ref=str(target),
-        badges=[TextBadge(text="v2")], style=STYLE, config_dir=config_dir,
+        render_fn=text_render("v2"), config_dir=config_dir,
         clean_sha256=hashlib.sha256(overlaid).hexdigest(),
     )
     assert fw.source_ref == str(target)
@@ -287,13 +282,13 @@ def test_marked_backup_is_never_the_base_even_when_the_lock_matches(tmp_path):
 
 def test_marked_candidate_without_a_clean_alternative_is_refused(tmp_path):
     import pytest
-    from finmeta.engine.overlay import OverlaidBaseError, render_poster
+    from finmeta.engine.overlay import OverlaidBaseError
     target = tmp_path / "media" / "poster.jpg"
-    overlaid = render_poster(_poster(), [TextBadge(text="old")], STYLE)
+    overlaid = text_render("old")(_poster())
     with pytest.raises(OverlaidBaseError):
         overlay_file_write(
             target_path=target, candidate_bytes=overlaid, candidate_ref="https://srv/poster",
-            badges=[TextBadge(text="v2")], style=STYLE, config_dir=tmp_path / "config",
+            render_fn=text_render("v2"), config_dir=tmp_path / "config",
         )
 
 

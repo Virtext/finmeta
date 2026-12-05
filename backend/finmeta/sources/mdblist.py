@@ -51,10 +51,6 @@ _SOURCE_TO_FIELD: Dict[str, str] = {
 }
 
 
-class MdblistError(RuntimeError):
-    """Raised for an unexpected MDBList failure."""
-
-
 def _normalize_source(source: Any) -> Optional[str]:
     if source is None:
         return None
@@ -179,6 +175,6 @@ class MdblistClient:
 
 
 __all__ = [
-    "MdblistClient", "MdblistError", "RATING_FIELDS",
+    "MdblistClient", "RATING_FIELDS",
     "DEFAULT_BASE_URL", "_extract_ratings",
 ]

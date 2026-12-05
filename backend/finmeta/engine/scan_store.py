@@ -10,9 +10,7 @@ progress reporting describe the same row.
 
 A scan of a large library can produce thousands of findings, so the rows are
 inserted per page (never accumulated in memory) and read back paged/filtered.
-Retention is part of the design, not a later cleanup: ``prune_scans`` keeps
-only the newest N scans -- the never-pruned ``config/runs/*.json`` plan files
-are the cautionary precedent.
+Retention is part of the design: ``prune_scans`` keeps only the newest N scans.
 """
 from __future__ import annotations
 
@@ -37,8 +35,7 @@ FIX_KINDS: Tuple[str, ...] = (
     "external", "none",
 )
 
-# Kept here (not in config) for S10a; the `scan.keep_scans` config field
-# arrives in S10b and will be passed in by the caller.
+# Default when the caller passes no `scan.keep_scans` value.
 DEFAULT_KEEP_SCANS = 5
 
 # Severity sort rank, used by list_findings' ORDER BY.
@@ -165,7 +162,7 @@ def add_findings(db_path: Path, scan_id: str, findings: Sequence[Finding], *,
     rows = []
     for f in findings:
         if (f.item_id, f.check_code) in ignored:
-            continue  # operator chose "Ignore" for this item+check
+            continue  # user chose "Ignore" for this item+check
 
         detail = json.dumps(f.detail, ensure_ascii=False, sort_keys=True, default=str)
         if redact is not None:
@@ -409,7 +406,7 @@ def delete_scan(db_path: Path, scan_id: str) -> bool:
 
 def save_scan_stats(db_path: Path, scan_id: str, library: str,
                     stats: Dict[str, Dict[str, int]]) -> None:
-    """S12d: store one library's breakdowns for a scan (replaces any earlier row)."""
+    """Store one library's breakdowns for a scan (replaces any earlier row)."""
     init_scan_db(db_path)
     with _conn(db_path) as conn:
         conn.execute(
@@ -419,7 +416,7 @@ def save_scan_stats(db_path: Path, scan_id: str, library: str,
 
 
 def get_scan_stats(db_path: Path, scan_id: str) -> Dict[str, Dict[str, Dict[str, int]]]:
-    """S12d: ``{library: {breakdown: {label: count}}}`` for one scan."""
+    """``{library: {breakdown: {label: count}}}`` for one scan."""
     init_scan_db(db_path)
     with _conn(db_path) as conn:
         rows = conn.execute(

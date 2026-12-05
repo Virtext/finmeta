@@ -114,9 +114,9 @@ OVERLAY_ELEMENT_TO_CATEGORY: Dict[str, str] = {
 def media_stream_to_dict(stream) -> Dict[str, Any]:
     """Normalise one MediaStream to a dict with JELLYFIN keys for the detectors.
 
-    Accepts either a raw API dict (Jellyfin keys already present) or a
-    ``MediaStream`` dataclass object. Objects only carry the fields their
-    ``from_dict`` captured -- so pass raw dicts wherever available for full
+    Accepts either a raw API dict (Jellyfin keys already present) or an object
+    with snake_case attributes (``type``, ``codec``, ``width`` ...). Objects only
+    carry the fields mapped below -- so pass raw dicts wherever available for full
     fidelity (DisplayTitle / IsForced / ChannelLayout / ColorTransfer matter for
     audio + HDR fallback matching). Missing keys become None (never KeyError).
     """
@@ -430,9 +430,6 @@ def _match_resolution(rule_match: str, facts: Optional[Mapping]) -> bool:
     if any(width_hits):
         return True
     return any(height_hits)
-def _atmos_codec_hit(codec_part: str, facts: Mapping) -> bool:
-    """Codec part of an ``atmos=<...>`` condition matched over codec tokens."""
-    return _audio_alias_hit(re.sub(r"[^A-Za-z0-9+]", "", codec_part), facts)
 
 
 def _match_audio(rule_match: str, facts: Optional[Mapping]) -> bool:
@@ -574,47 +571,10 @@ def format_rule_value_for_element(element: str, streams: Sequence[Any],
     return str(det["label"]) if det else None
 
 
-def count_rule_matches(elements_streams_pairs: Sequence[Mapping[str, Any]],
-                       categories_rules: Optional[Mapping[str, Any]] = None) -> Dict[str, List[int]]:
-    """Aggregate per-rule-key match counts across many items.
-
-    Each entry of ``elements_streams_pairs`` carries {"streams": [...]} plus the
-    item's detected values are NOT required -- we re-detect from its "streams".
-    Returns e.g. {"dynamic_range": ["dovi_hdr10=2", ...], ...} keyed by category;
-    a trailing "none=N" tallies items where that category matched no rule.
-    """
-    cats = default_format_rules()
-    if isinstance(categories_rules, Mapping):
-        for k in list(cats.keys()):
-            v = categories_rules.get(k)
-            if v:
-                cats[k] = [dict(r) for r in v]
-    key_counts: Dict[str, Dict[str, int]] = {c: {} for c in ("dynamic_range", "resolution", "audio")}
-    none_counts = {c: 0 for c in key_counts}
-    for pair in elements_streams_pairs or []:
-        streams = (pair or {}).get("streams") or []
-        det_all = detect_all(streams_to_dicts(streams), cats)
-        for cat in key_counts:
-            d = det_all.get(cat)
-            if d:
-                kk = str(d.get("key"))
-                key_counts[cat][kk] = key_counts[cat].get(kk, 0) + 1
-            else:
-                none_counts[cat] += 1
-    out: Dict[str, List[int]] = {}
-    for cat in ("dynamic_range", "resolution", "audio"):
-        parts = [f"{k}={v}" for k, v in sorted(key_counts[cat].items())]
-        if none_counts[cat]:
-            parts.append(f"none={none_counts[cat]}")
-        out[cat] = parts
-    return out
-
-
-
 __all__ = [
     "DEFAULT_FORMAT_RULES", "default_format_rules", "video_facts",
     "best_audio_facts", "detect_category", "detect_all", "RuleMatchError",
     "media_stream_to_dict", "streams_to_dicts",
     "OVERLAY_ELEMENT_TO_CATEGORY", "format_rule_value_for_element",
-    "count_rule_matches", "CATEGORY_LABELS",
+    "CATEGORY_LABELS",
 ]

@@ -1,6 +1,6 @@
 """Finmeta: a Kometa-equivalent for Jellyfin."""
 
-__version__ = "2.4.3"
+__version__ = "2.5.0"
 
 
 def _harden_pillow() -> None:

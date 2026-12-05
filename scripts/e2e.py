@@ -357,7 +357,7 @@ def main() -> int:
         elif pl is None:
             jf_errors.append("playlist 'Movie Night' not found")
         else:
-            print(f"  Playlist 'Movie Night': present")
+            print("  Playlist 'Movie Night': present")
 
         # NFO title/overview: check a movie's Overview is non-empty
         m_matrix = movies_by_tmdb.get("603")

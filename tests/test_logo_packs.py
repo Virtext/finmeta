@@ -128,15 +128,3 @@ def test_pack_status_endpoint(client, context):
     assert d["have"] == 0
     # unknown pack -> 404
     assert client.get("/api/assets/logo-packs/nope/status").status_code == 404
-
-
-def test_get_reports_installed_packs(context):
-    app = create_app(context)
-    with TestClient(app) as c:
-        r = c.get("/api/assets/logo-packs")
-    assert r.status_code == 200
-    data = r.json()
-    assert "kometa" in data["known"]
-    by_name = {d["name"]: d for d in data["detail"]}
-    assert by_name["kometa"]["installed"] is False
-

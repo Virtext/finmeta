@@ -1,18 +1,10 @@
 """Run routes: start plan/apply, poll job status + log.
 
-``GET /runs`` (run history) and ``POST /runs/undo`` lived here until
-2026-10-22. Neither had ever been called by the UI, and the operator asked
-for them to go (docs/SECURITY_REVIEW.md "D2") -- an authenticated but unused
-route is still surface to maintain and secure. Undo is unaffected as a
-*feature*: it is the CLI's ``finmeta undo``, and ``engine.runs.undo`` /
-``load_manifest`` / ``engine.jobs.list_runs`` are all untouched.
+Undo is the CLI's ``finmeta undo``; there is no HTTP undo route.
 
-``GET /logs/export`` (2026-10-26, operator request) is a deliberately
-different shape from the removed ``GET /runs``: a one-shot redacted text
-*download* (Sonarr/Radarr's "Log Files" convention) over the most recent
-runs, not a persistent live/paginated list endpoint -- there is no ongoing
-polling cost, and it reuses ``engine.jobs.list_runs``/``get_job_log``
-exactly as the CLI already does.
+``GET /logs/export`` is a one-shot redacted text *download* over the most
+recent runs (Sonarr/Radarr's "Log Files" convention), not a live paginated
+list; it reuses ``engine.jobs.list_runs``/``get_job_log`` like the CLI.
 """
 from __future__ import annotations
 
@@ -63,7 +55,7 @@ def start_run(body: RunRequest, ctx: AppContext = Depends(get_ctx)) -> dict:
 
 @router.post("/libraries/{library}/poster-rotation/run")
 def poster_rotation_run(library: str, ctx: AppContext = Depends(get_ctx)) -> dict:
-    """Manual "Run now" trigger for a library's S9d6 poster rotation
+    """Manual "Run now" trigger for a library's poster rotation
     (ProfilesPanel.tsx). Calls the exact same poster_rotation_job the cron
     schedule calls (scheduler.py) -- same guard conditions (enabled/dry_run/
     artwork.poster), same reshuffle+submit_run+queue_webhook_item chaining.
@@ -78,7 +70,7 @@ def poster_rotation_run(library: str, ctx: AppContext = Depends(get_ctx)) -> dic
 
 @router.post("/libraries/{library}/posters/rebuild")
 def rebuild_posters(library: str, ctx: AppContext = Depends(get_ctx)) -> dict:
-    """Repair for posters with two overlay layers (2026-12-04): drop the
+    """Repair for posters with two overlay layers: drop the
     library's poster/season-poster locks that point at a local file, and start
     one library apply.
 
@@ -158,7 +150,7 @@ def job(job_id: str, ctx: AppContext = Depends(get_ctx)) -> dict:
     if run is None:
         raise HTTPException(status_code=404, detail=f"no such run {job_id!r}")
     log = get_job_log(ctx.db_path, job_id)
-    # S9d2-fix2 step 6b: surface provider warnings in the job payload.
+    # Surface provider warnings in the job payload.
     import re
     warnings = []
     for line in log:

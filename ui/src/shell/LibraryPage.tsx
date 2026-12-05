@@ -3,7 +3,7 @@ import {
   Badge, Button, Checkbox, EmptyState, ErrorState, PageHeader, PosterCard, Select, Skeleton, useToast,
 } from '../ui';
 import {
-  bulkRun, getItemsLight, getJob, getLibraries, getPlan, itemImageUrl, reshuffleItem, startRun,
+  bulkRun, getItemsLight, getLibraries, getPlan, itemImageUrl, pollJob, reshuffleItem, startRun, TERMINAL_STATUSES,
 } from '../api';
 import type { BulkRunResultEntry } from '../api';
 import PreviewPane from '../components/PreviewPane';
@@ -11,18 +11,20 @@ import type { ItemLightView, JobResp, LibraryView, PlanResp } from '../types';
 import { navigate } from './router';
 
 const BULK_CHUNK = 50; // = backend MAX_BULK_ITEMS
-const TERMINAL = new Set(['ok', 'partial', 'error', 'refused']);
-// Audit 2026-11-11 "C6": ui/src/components/LibraryBrowser.tsx's own
-// debounce convention (the legacy shell), ported here -- this modern
-// PosterGrid had regressed to firing one request per keystroke.
+// Debounce search so typing doesn't fire one request per keystroke.
 const SEARCH_DEBOUNCE_MS = 300;
 
 interface ParsedPath { library: string | null; itemId: string | null; }
 
+// A malformed hash (e.g. a lone `%`) must not crash the page.
+function safeDecode(s: string): string | null {
+  try { return decodeURIComponent(s); } catch { return null; }
+}
+
 function parsePath(path: string): ParsedPath {
   const parts = path.split('/').filter(Boolean); // ['library', '<lib>', 'item', '<id>']
-  const library = parts[1] ? decodeURIComponent(parts[1]) : null;
-  const itemId = parts[2] === 'item' && parts[3] ? decodeURIComponent(parts[3]) : null;
+  const library = parts[1] ? safeDecode(parts[1]) : null;
+  const itemId = parts[2] === 'item' && parts[3] ? safeDecode(parts[3]) : null;
   return { library, itemId };
 }
 
@@ -137,8 +139,7 @@ function PosterGrid({ library, selectedId, narrow, selection, onOpen }: GridProp
       .catch((e) => { if (reqIdRef.current === reqId) setError(e.message); });
   }, [library, query, page, pageSize, sort, order]);
 
-  // Debounced server-side search (ported from the legacy LibraryBrowser,
-  // see SEARCH_DEBOUNCE_MS above): typing updates the input immediately,
+  // Debounced server-side search (SEARCH_DEBOUNCE_MS): typing updates the input immediately,
   // but the Jellyfin-backed request only fires after a pause.
   useEffect(() => {
     if (search === query) return undefined;
@@ -355,7 +356,7 @@ function ItemDetail({ library, itemId, initial, dryRun }: {
   const [applyJob, setApplyJob] = useState<JobResp | null>(null);
   const [applyRunning, setApplyRunning] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
-  const pollRef = useRef<number | null>(null);
+  const pollRef = useRef<(() => void) | null>(null);
 
   const refreshPlan = useCallback(() => {
     setLoading(true);
@@ -368,7 +369,7 @@ function ItemDetail({ library, itemId, initial, dryRun }: {
 
   useEffect(() => {
     refreshPlan();
-    return () => { if (pollRef.current) window.clearInterval(pollRef.current); };
+    return () => pollRef.current?.();
   }, [refreshPlan]);
 
   const startApply = useCallback(() => {
@@ -378,21 +379,16 @@ function ItemDetail({ library, itemId, initial, dryRun }: {
     startRun('apply', itemId, library)
       .then((r) => {
         setApplyJob({ run_id: r.job_id, status: 'running', started_at: null, finished_at: null, files_written: 0, files_unchanged: 0, api_calls: 0, log: [] });
-        pollRef.current = window.setInterval(async () => {
-          try {
-            const j = await getJob(r.job_id);
-            setApplyJob(j);
-            if (TERMINAL.has(j.status)) {
-              if (pollRef.current) window.clearInterval(pollRef.current);
-              setApplyRunning(false);
-              refreshPlan();
-            }
-          } catch (e: any) {
-            if (pollRef.current) window.clearInterval(pollRef.current);
-            setApplyError(e?.message ?? 'Lost track of the apply job.');
+        pollRef.current = pollJob(r.job_id, (j) => {
+          setApplyJob(j);
+          if (TERMINAL_STATUSES.has(j.status)) {
             setApplyRunning(false);
+            refreshPlan();
           }
-        }, 1500);
+        }, (e) => {
+          setApplyError(e?.message ?? 'Lost track of the apply job.');
+          setApplyRunning(false);
+        });
       })
       .catch((e: any) => { setApplyError(e?.message ?? 'Could not start apply.'); setApplyRunning(false); });
   }, [itemId, library, refreshPlan]);

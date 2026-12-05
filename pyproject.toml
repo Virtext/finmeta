@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "finmeta"
-version = "2.4.3"
+version = "2.5.0"
 description = "Kometa-equivalent for Jellyfin (plan, apply, undo)"
 requires-python = ">=3.11"
 dependencies = [
@@ -16,7 +16,6 @@ dependencies = [
     "PyYAML>=6.0",
     "httpx>=0.24",
     "pydantic>=2.0",
-    "croniter>=1.4",
     # >=13: 12.3.0 and earlier carry 24 CVEs in the image decoders, and every
     # image Finmeta decodes is untrusted input (TMDb/fanart downloads,
     # imported third-party packs). Raised 2026-10-22, see

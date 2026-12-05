@@ -1,9 +1,8 @@
 """Overlay preview rendering (SPEC S9 \u00a7D step 1).
 
-Renders a poster with the *editor's* per-element style document and returns PNG
-bytes. This is intentionally separate from :func:`finmeta.engine.overlay.render_poster`
-(which serves apply-runs with ``OverlayStyle``) so the editor can lay out one
-element at a time on a 3\u00d73 grid without changing run semantics.
+Renders a poster with the *editor's* per-element style document. The editor
+preview and the real apply (``plan_builder`` -> ``engine.overlay.overlay_file_write``)
+both use :func:`render_overlay_jpeg`, so a preview matches the written poster.
 
 Pure function of its inputs; never writes files. Missing rating values or
 missing logo assets fall back to text badges ("IMDb 8.7"). Rating logos are NOT
@@ -33,16 +32,10 @@ _BAND_PAD_Y = 10     # extra height (beyond raw text height) for a full-width ri
 _BAND_GAP = 2        # vertical gap between stacked full-width bands
 _BAND_SIDE_PAD = 16  # reference-width px of breathing room on each side of band text
 
-# Operator-reported (2026-10-25): every pixel-based style field (font_size,
-# margin, padding, radius, x/y offset) was applied as a literal pixel value
-# regardless of the actual poster's resolution -- a badge tuned to look right
-# on a 1000x1500 poster came out tiny on a larger source image (e.g. a
-# 2000x3000 TMDb original) and oversized on a smaller one. SPEC_KOMETA.md
-# already documents the intended fix for imported Kometa offsets ("Kometa
-# offsets are pixels on a 1000x1500 poster; scale to poster size") but that
-# scaling was never actually implemented anywhere -- this constant/helper is
-# the first real implementation, applied uniformly to every pixel field (not
-# just imported-pack offsets) so native Finmeta elements scale too.
+# Pixel-based style fields (font_size, margin, padding, radius, x/y offset)
+# are tuned for a _REFERENCE_WIDTH-wide poster and scaled to the real width,
+# so badges look the same on any source resolution (Kometa offsets assume a
+# 1000x1500 poster too).
 _REFERENCE_WIDTH = 1000.0
 
 
@@ -127,9 +120,8 @@ def load_pack_image_bytes(key: str, pack_name: str,
                           assets_root: Optional[str | os.PathLike] = None) -> Optional[bytes]:
     """Read one image from an installed/custom logo pack by its Finmeta key.
 
-    * ``custom`` (or legacy flat layout): ``<root>/logos/<key>.png`` — this also keeps
-      working for packs whose files happen to be named after our keys directly under
-      ``logos/``, which is what pre-S9c8 users already had on disk.
+    * ``custom`` (or legacy flat layout): ``<root>/logos/<key>.png`` — also
+      covers packs whose files are named after our keys directly under ``logos/``.
     * any other name (e.g. ``kometa``): ``<root>/logos/<pack>/<key>.png``.
 
     Returns raw PNG bytes or None when missing/corrupt; callers fall back to text.
@@ -217,7 +209,7 @@ _RATING_TEXT_LABELS = {
 }
 
 _INFO_KEYS = ("resolution", "hdr", "audio", "network")
-# S9g1/K7a + S9g2/K7b: TV status and trending rank -- always plain text (no
+# K7a + K7b: TV status and trending rank -- always plain text (no
 # pack image ever exists for these), each with its own default ribbon colour
 # (engine.tv_status.STATUS_COLORS / TRENDING_RANK_COLOR) unless the editor's
 # per-element style explicitly overrides back_color/color.
@@ -249,7 +241,7 @@ def rating_pack_key(key: str, value: str):
         return None
     v = _parse_score(value)
     if key == "rt_critic":
-        # K10 step 2: RT critic >= 60 -> fresh, < 60 -> rotten (no Certified Fresh).
+        # K10: RT critic >= 60 -> fresh, < 60 -> rotten (no Certified Fresh).
         # User logos are rt_fresh.png / rt_rotten.png (trademarks, NOT shipped);
         # a missing logo falls back to text ("RT 87%").
         if v is None:
@@ -404,10 +396,9 @@ def _collect_placed(
             if not value:
                 continue  # missing data -> no badge (SPEC §8)
             text = value
-            # full_width (default True, preserves prior behaviour): a flush
-            # edge-to-edge band, drawn separately below. When off, this falls
-            # through to the normal position-anchored text pill instead
-            # (padding_x/padding_y/radius/position already apply to that path).
+            # full_width (default True): a flush edge-to-edge band, drawn
+            # separately below. When off, this falls through to the normal
+            # position-anchored text pill (padding_x/padding_y/radius/position apply).
             band = el.full_width if el.full_width is not None else key == "status"
             kind = "band" if band else "text"
             if key == "status":
@@ -508,13 +499,9 @@ def _render_overlay_image(poster_bytes: bytes, style_doc_json: Mapping,
                           layout: Optional[List[Dict[str, Any]]] = None) -> "Image.Image":
     """Render ``poster_bytes`` with the posted style document; RGBA PIL image.
 
-    The shared core behind both :func:`render_overlay_png` (editor preview,
-    PNG) and :func:`render_overlay_jpeg` (real apply, JPEG) -- same per-element
-    layout engine for both, so a style change (offset/radius/colour) affects
-    the real written poster exactly as it does the preview (previously the
-    apply pipeline used a separate, coarser renderer -- ``engine.overlay`` --
-    that only understood one shared margin/radius for the whole badge stack
-    and ignored per-element offset/radius entirely).
+    The core of :func:`render_overlay_jpeg`, which both the editor preview and
+    the real apply use, so a style change affects the written poster exactly
+    as it does the preview.
 
     Deterministic in its inputs and never writes to disk. Missing item values
     simply omit their badges ("missing data → no badge", SPEC §8).
@@ -525,7 +512,7 @@ def _render_overlay_image(poster_bytes: bytes, style_doc_json: Mapping,
     doc = OverlayStyleDoc(**(dict(style_doc_json or {})))
     base = Image.open(io.BytesIO(poster_bytes)).convert("RGBA")
     full_w, full_h = base.size
-    # Lay out inside the centred 2:3 area (2026-12-04): Jellyfin's and Finmeta's
+    # Lay out inside the centred 2:3 area: Jellyfin's and Finmeta's
     # poster cards crop every poster to 2:3 ("cover"), so on a 3:4 poster a
     # badge flush with the full image's side edge was cut off. pw/ph below are
     # that area; ox/oy put it back on the full image when drawing.
@@ -554,12 +541,12 @@ def _render_overlay_image(poster_bytes: bytes, style_doc_json: Mapping,
     poster_scale = _poster_scale(pw)
     placed = [_scale_placed(p, poster_scale) for p in placed]
 
-    # S9g1/K7a: "status"/"trending_rank" are full-width ribbon bands, not
+    # K7a: "status"/"trending_rank" are full-width ribbon bands, not
     # part of the normal corner-grouped badge stack (see _draw_band below).
     band_placed = [p for p in placed if p.kind == "band"]
     placed = [p for p in placed if p.kind != "band"]
 
-    # Layout (operator decisions 2026-11-15):
+    # Layout:
     # 1. A "home" layout is built as if EVERY enabled badge had data (what
     #    "Simulate all badges" shows): each badge at anchor + its offset, moved
     #    badges placed first, an overlapping one pushed just past the badge it
@@ -631,11 +618,8 @@ def _render_overlay_image(poster_bytes: bytes, style_doc_json: Mapping,
         band_gap = max(round(_BAND_GAP * poster_scale), 0)
         band_side_pad = max(round(_BAND_SIDE_PAD * poster_scale), 4)
         max_text_w = max(pw - 2 * band_side_pad, 10)
-        # Operator-reported (2026-10-26): a band's font_size was applied raw --
-        # raising it enough on a long label (e.g. "SEASON FINALE SATURDAY")
-        # made the text wider than the poster itself, running off both edges.
-        # _fit_band_font shrinks that one element's font just enough to fit,
-        # instead of ever drawing text wider than the poster.
+        # _fit_band_font shrinks a band's font just enough that a long label
+        # never runs wider than the poster.
         fonts_fitted = [_fit_band_font(font, p.size, p.text or "", max_text_w) for p in band_placed]
         heights = []
         for p, fnt in zip(band_placed, fonts_fitted, strict=True):
@@ -658,33 +642,6 @@ def _render_overlay_image(poster_bytes: bytes, style_doc_json: Mapping,
             y += (h + band_gap) if top else -band_gap
 
     return work
-
-
-def render_overlay_png(poster_bytes: bytes, style_doc_json: Mapping,
-                       values: Optional[Mapping[str, Optional[str]]] = None,
-                       config_dir: Optional[Path] = None,
-                       assets_root: Optional[os.PathLike | str] = None,
-                       logo_pack: str | Sequence[str] = "none",
-                       status_key: Optional[str] = None,
-                       packs_profile: Optional[Mapping[str, Any]] = None,
-                       k9m: Optional[Mapping[str, Any]] = None,
-                       filename: str = "",
-                       rating_value: Optional[float] = None,
-                       sample_keys: Optional[Set[str]] = None,
-                       layout: Optional[List[Dict[str, Any]]] = None) -> bytes:
-    """Render ``poster_bytes`` with the posted style document; PNG output.
-
-    Lossless twin of :func:`render_overlay_jpeg`, for checks that compare
-    exact pixels; preview and apply both use the JPEG one.
-    """
-    work = _render_overlay_image(
-        poster_bytes, style_doc_json, values=values, config_dir=config_dir,
-        assets_root=assets_root, logo_pack=logo_pack, status_key=status_key,
-        packs_profile=packs_profile, k9m=k9m, filename=filename, rating_value=rating_value,
-        sample_keys=sample_keys, layout=layout)
-    buf = io.BytesIO()
-    work.convert("RGB").save(buf, format="PNG")
-    return buf.getvalue()
 
 
 def render_overlay_jpeg(poster_bytes: bytes, style_doc_json: Mapping,
@@ -711,9 +668,7 @@ def render_overlay_jpeg(poster_bytes: bytes, style_doc_json: Mapping,
 
     Used by the editor preview and the real apply pipeline (``engine.plan_builder._overlay_poster``)
     so a saved/uploaded poster gets the exact same per-element layout as the
-    editor preview -- see :func:`_render_overlay_image`. Same JPEG quality as
-    the legacy ``engine.overlay.render_poster`` it replaces, so output size
-    and determinism are unchanged for callers/tests that only check format.
+    editor preview -- see :func:`_render_overlay_image`.
     """
     work = _render_overlay_image(
         poster_bytes, style_doc_json, values=values, config_dir=config_dir,
@@ -848,9 +803,7 @@ def _badge_size(p: _Placed, font) -> Tuple[int, int]:
 def _fit_band_font(font_loader, size: int, text: str, max_width: int) -> ImageFont.ImageFont:
     """Largest font no bigger than ``size`` whose rendering of ``text`` fits
     within ``max_width`` px, down to the same 8px floor the rest of the
-    engine uses (see ``_scale_placed``). Raising a band's configured size
-    beyond what the poster can hold now shrinks the text back down instead
-    of letting it run off the poster's edges."""
+    engine uses (see ``_scale_placed``)."""
     size = max(int(size), 8)
     fnt = font_loader(size)
     if not text:
@@ -867,7 +820,7 @@ def _fit_band_font(font_loader, size: int, text: str, max_width: int) -> ImageFo
 def _draw_band(work: Image.Image, text: str, font, y: int, height: int,
               width: int, bg: tuple[int, int, int, int],
               fg: tuple[int, int, int, int]) -> None:
-    """Draw one full-width ribbon band (S9g1/K7a), flush with the poster edge
+    """Draw one full-width ribbon band (K7a), flush with the poster edge
     -- unlike a normal badge, this ignores radius/padding/left-right anchor."""
     ov = Image.new("RGBA", work.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(ov)
@@ -919,7 +872,7 @@ def _draw_badge(work: Image.Image, p: _Placed, font, w: int, h: int,
 
 
 __all__ = [
-    "render_overlay_png", "render_overlay_jpeg", "load_logo_bytes", "logo_path",
+    "render_overlay_jpeg", "load_logo_bytes", "logo_path",
     "load_pack_image_bytes", "rating_pack_key", "info_pack_key",
 ]
 

@@ -386,7 +386,7 @@ class TestCandidateOverrideWritePolicy:
     def client_and_ctx(self, tmp_path, monkeypatch):
         from fastapi.testclient import TestClient
         from finmeta.api import AppContext, create_app
-        from finmeta.engine.plan import FileWrite, ItemPlan, WritePlan
+        from finmeta.engine.plan import ItemPlan, WritePlan
         monkeypatch.setenv("FINMETA_AUTH", "off")
         monkeypatch.setenv("TMDB_KEY", "fake-tmdb-key")
         cfg_dir = tmp_path / "config"

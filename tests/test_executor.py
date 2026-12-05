@@ -782,7 +782,7 @@ class TestNfoBytesPicksTheRightLibrary:
     plan_builder originally hashed and silently failed the apply's hash
     check (kind="metadata" takes the "never write that" branch)."""
 
-    def _cfg(self) -> "Config":
+    def _cfg(self):
         from finmeta.config.models import (
             Config, Metadata, MovieArtwork, MovieLibrary, ServerConfig,
         )

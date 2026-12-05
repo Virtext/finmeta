@@ -40,14 +40,8 @@ def test_movie_details_recorded(tmp_path):
 def test_tv_details_and_episode_paths(tmp_path):
     respx.get(BASE + "/tv/1396").mock(
         return_value=httpx.Response(200, json={"id": 1396, "name": "Breaking Bad"}))
-    respx.get(BASE + "/tv/1396/season/2").mock(
-        return_value=httpx.Response(200, json={"id": 99, "name": "Season 2"}))
-    respx.get(BASE + "/tv/1396/season/2/episode/3").mock(
-        return_value=httpx.Response(200, json={"id": 999, "name": "ABQ"}))
     with _client(tmp_path) as c:
         assert c.tv_details(1396)["name"] == "Breaking Bad"
-        assert c.season_details(1396, 2)["name"] == "Season 2"
-        assert c.episode_details(1396, 2, 3)["name"] == "ABQ"
 
 
 # ---------------------------------------------------------------------------
@@ -188,7 +182,6 @@ def test_empty_key_rejected(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_rate_limiter_no_sleep_when_zero():
-    slept = []
     rl = RateLimiter(min_interval=0.0)
     rl.wait(); rl.wait()
     # with min_interval=0 nothing should be slept; we can't easily assert no call

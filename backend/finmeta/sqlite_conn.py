@@ -1,33 +1,22 @@
-"""Shared, cached SQLite connections (audit 2026-11-11 "C4").
+"""Shared, cached SQLite connections (audit C4).
 
 ``engine.jobs``, ``api.overrides.OverrideStore`` and ``sources.cache.
-SqliteCache`` each used to open a brand-new connection per call / per
-request / per instance against a database the scheduler thread, the run
-worker and request threads all write to concurrently -- and none of the
-three set ``journal_mode=WAL`` or a busy timeout, so sqlite's default
-rollback-journal locking (a 5s wait before giving up) made "database is
-locked" the ordinary failure mode under write contention, not a wait.
-Reconnecting on every call also paid a fresh ``open()`` every time, costly
-on the operator's shfs (FUSE) mount -- a 1000-file apply logging one line
-per file was ~2000 connect+commit cycles just for that.
+SqliteCache`` are written concurrently by the scheduler, the run worker and
+request threads. One WAL connection with a busy timeout per path avoids
+"database is locked" under contention and the cost of reconnecting per call
+(expensive on FUSE mounts).
 
 ``shared_connection`` hands back ONE connection per resolved path, reused
 across every later call for that path and across threads.
 
 **Thread safety.** ``check_same_thread=False`` only disables sqlite3's
 same-thread CHECK -- it does NOT make a single ``Connection`` object safe
-for unsynchronized concurrent use. Two threads interleaving
-execute()/commit() on the same connection corrupts the ``sqlite3`` module's
-OWN transaction bookkeeping (confirmed live, this first version of the
-fix: two apply workers racing on ``jobs.db`` under the fast suite produced
-``sqlite3.OperationalError: cannot commit - no transaction is active``).
+for unsynchronized concurrent use (interleaved execute()/commit() corrupt
+its transaction bookkeeping: "cannot commit - no transaction is active").
 ``_SharedConnection`` wraps the real connection with a per-path
-``threading.RLock``: every caller already does ``with _conn(db_path) as
-conn: conn.execute(...)`` (or the direct ``self._conn.execute(...)``
-equivalent in ``SqliteCache``), so the lock is held for exactly the
-granularity that needs to be atomic -- from a block's first write through
-its own commit/rollback, nothing else may touch the connection in
-between.
+``threading.RLock`` held for each ``with _conn(db_path) as conn:`` block
+(or ``SqliteCache``'s direct equivalent), from its first write through its
+own commit/rollback.
 """
 from __future__ import annotations
 

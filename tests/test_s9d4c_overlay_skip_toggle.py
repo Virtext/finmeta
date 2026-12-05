@@ -22,7 +22,7 @@ from finmeta.config.models import (
 from finmeta.engine.matching import MatchResult
 from finmeta.engine.plan_builder import _build_movie_plan
 from finmeta.jellyfin_client.mappings import PathMapper
-from finmeta.jellyfin_client.types import Item, MediaStream
+from finmeta.jellyfin_client.types import Item
 
 
 def _poster_bytes(color=(10, 20, 30)) -> bytes:
@@ -33,8 +33,7 @@ def _poster_bytes(color=(10, 20, 30)) -> bytes:
 
 
 class _FakeJfStreams:
-    def get_media_streams(self, item_id):
-        return [MediaStream(index=0, type="Video", width=1920, height=1080)]
+    pass  # no get_item_media_streams_raw -> the plan sees no streams
 
 
 def _fixture(tmp_path):

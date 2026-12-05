@@ -6,14 +6,11 @@
 // S9d4c: packs + Kometa import moved to the Overlays tab (OverlaysEditor.tsx)
 // so they sit next to the profile they apply to instead of a separate tab.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getJellyfinLibraries, getConfig, putConfig, runPosterRotationNow, rebuildPosters, startRun, getJob } from '../api';
+import { getJellyfinLibraries, getConfig, putConfig, runPosterRotationNow, rebuildPosters, startRun, pollJob, TERMINAL_STATUSES } from '../api';
 import type { JfLibrary } from '../api';
 import * as YAML from 'js-yaml';
 import { downloadProfile, pickFile, profileMatchesLibrary, readProfileFile } from '../profileFile';
 import { useServerInfo } from '../serverCaps';
-
-// Same terminal-status set used by LegacyApp.tsx's run pollers.
-const TERMINAL = new Set(['ok', 'partial', 'error', 'refused']);
 
 interface Props { onSaved?: () => void; onEditInOverlays?: (lib: string) => void }
 
@@ -55,9 +52,9 @@ export default function ProfilesPanel({ onSaved, onEditInOverlays }: Props) {
   // "Remove overlays": key is a library name, or 'ALL' for the global button.
   const [removeBusy, setRemoveBusy] = useState<string | null>(null);
   const [removeErr, setRemoveErr] = useState<Record<string, string | null>>({});
-  const removeTimers = useRef<Record<string, number>>({});
+  const removeTimers = useRef<Record<string, () => void>>({});
   useEffect(() => () => {
-    Object.values(removeTimers.current).forEach((id) => window.clearInterval(id));
+    Object.values(removeTimers.current).forEach((stop) => stop());
   }, []);
 
   const load = useCallback(async () => {
@@ -206,26 +203,19 @@ export default function ProfilesPanel({ onSaved, onEditInOverlays }: Props) {
   }
 
   function pollRemoveJob(key: string, jobId: string) {
-    removeTimers.current[key] = window.setInterval(async () => {
-      try {
-        const j = await getJob(jobId);
-        if (TERMINAL.has(j.status)) {
-          window.clearInterval(removeTimers.current[key]);
-          delete removeTimers.current[key];
-          setRemoveBusy((b) => (b === key ? null : b));
-          flash(key.startsWith('RUN:')
-            ? `${key === 'RUN:ALL' ? 'All libraries' : `“${key.slice(4)}”`} run ${j.status} — files written: ${j.files_written}, unchanged: ${j.files_unchanged}`
-            : key === 'ALL'
-            ? `Overlays removed from all libraries — files written: ${j.files_written}, unchanged: ${j.files_unchanged}`
-            : `“${key}” overlays removed — files written: ${j.files_written}, unchanged: ${j.files_unchanged}`);
-        }
-      } catch (e) {
-        window.clearInterval(removeTimers.current[key]);
-        delete removeTimers.current[key];
-        setRemoveErr((p) => ({ ...p, [key]: (e as Error).message }));
-        setRemoveBusy((b) => (b === key ? null : b));
-      }
-    }, 1500);
+    const done = () => { delete removeTimers.current[key]; setRemoveBusy((b) => (b === key ? null : b)); };
+    removeTimers.current[key] = pollJob(jobId, (j) => {
+      if (!TERMINAL_STATUSES.has(j.status)) return;
+      done();
+      flash(key.startsWith('RUN:')
+        ? `${key === 'RUN:ALL' ? 'All libraries' : `“${key.slice(4)}”`} run ${j.status} — files written: ${j.files_written}, unchanged: ${j.files_unchanged}`
+        : key === 'ALL'
+        ? `Overlays removed from all libraries — files written: ${j.files_written}, unchanged: ${j.files_unchanged}`
+        : `“${key}” overlays removed — files written: ${j.files_written}, unchanged: ${j.files_unchanged}`);
+    }, (e) => {
+      done();
+      setRemoveErr((p) => ({ ...p, [key]: e.message }));
+    });
   }
 
   // Clears overlay_profile AND the deprecated `overlays` list -- clearing

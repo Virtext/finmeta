@@ -4,6 +4,31 @@ What changed in each Finmeta release, written for the people running it.
 Each version also has a page under [Releases](https://github.com/Virtext/finmeta/releases),
 built from this file, and a matching Docker image: `ghcr.io/virtext/finmeta:<version>`.
 
+## [Unreleased]
+
+## [2.5.0] - 2026-12-05
+
+> The classic interface is gone, and a round of fixes makes collections, backups, undo and schedules safer.
+
+### Removed
+- **The classic interface.** The new interface is now the only one; `?ui=legacy` and "Switch to classic interface" are gone. Account and Backup & restore, which only the classic interface had, are now in the user menu at the top right.
+
+### Fixed
+- **Collections were emptied when TMDb was down.** A failed TMDb lookup read as "no genres, rating or studio", so chart, studio, network, franchise and seasonal collections could be emptied or deleted. Those collections are now left alone for that run.
+- **Backups of media outside the config folder overwrote each other.** Every run wrote its copy of the original file to the same place. Each run now keeps its own copy.
+- **Undo of an old run restored every backup without checking.** A run older than `keep_runs` now checks, like a recent one, that it does not overwrite later changes.
+- **Some schedules crashed Finmeta at startup.** Forms such as `@daily` passed validation but the scheduler could not read them. Schedules are now checked with the same parser the scheduler uses.
+- **Seasonal collections opened and closed a day late.** Holiday windows and TV-status dates used the UTC date instead of your local date.
+- **Restoring an interrupted duplicate move.** Duplicates left half-moved by an interrupted move can now be restored from the trash.
+- **Silo:** a collection is recorded as Finmeta's own even when adding some members fails, and a poster hosted elsewhere is never fetched with the Silo API key.
+- **Discord:** a title in a notification can no longer ping `@everyone`.
+- **Settings:** two quick saves no longer overwrite each other, and a failed save is shown instead of being lost silently.
+- **Help popups** show plain text, so a config value can never be rendered as HTML.
+- Smaller fixes: the run badge in the top bar clears when a run ends, searches no longer show results from an older query, and a broken library link no longer crashes the page.
+
+### Improved
+- **README:** new screenshots, and a clear list of supported media servers: Jellyfin first, Silo and Emby supported.
+
 ## [2.4.3] - 2026-12-05
 
 > Three Silo collection fixes: collections can be edited, every series can be added, and Finmeta's collection posters replace Silo's collage.

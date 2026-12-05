@@ -76,10 +76,8 @@ class ItemPlan(BaseModel):
     tmdb_id: Optional[int] = None
     matched_by: Optional[MatchMethod] = None
     #: The config library this item was actually resolved against while the
-    #: plan was built (audit 2026-11-11 "B4") -- e.g. "Movies", "Anime".
-    #: ``None`` for a plan built before this field existed, or a test's own
-    #: hand-built ItemPlan; consumers fall back to their previous behaviour
-    #: in that case.
+    #: plan was built (audit B4) -- e.g. "Movies", "Anime". ``None`` in older
+    #: plans or hand-built ItemPlans; consumers then fall back to a guess.
     library: Optional[str] = None
     files: List[FileWrite] = Field(default_factory=list)
     ratings: Dict[str, Optional[float]] = Field(
@@ -105,7 +103,7 @@ class ItemPlan(BaseModel):
 
 
 class ProviderWarning(BaseModel):
-    """S9d2-fix2 step 6b: a provider that failed during plan build.
+    """A provider that failed during plan build.
 
     ``count`` is the number of affected (item, kind) lookups; the plan is
     still built — this must be visible, never silent."""

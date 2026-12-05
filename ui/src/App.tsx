@@ -1,10 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import LegacyApp from './shell/LegacyApp';
 import ModernApp from './shell/ModernApp';
-import { getUiShell } from './shell/uiShell';
 import { getAuthStatus } from './api';
 
-// Fase C: FINMETA_AUTH=off must never go unnoticed -- shown above either shell.
+// Fase C: FINMETA_AUTH=off must never go unnoticed -- shown above the shell.
 function AuthOffBanner(): React.ReactElement | null {
   const [off, setOff] = useState(false);
   useEffect(() => { getAuthStatus().then((s) => setOff(!s.auth_enabled)).catch(() => {}); }, []);
@@ -18,15 +16,12 @@ function AuthOffBanner(): React.ReactElement | null {
   );
 }
 
-// SPEC_S14_UI.md §4b: the operator's explicit requirement is that the old
-// interface is never deleted. This is the whole selector -- everything
-// else lives in shell/LegacyApp.tsx (today's App.tsx, moved verbatim) and
-// shell/ModernApp.tsx (the redesign).
+// Operator decision 2026-12-05: the classic interface was removed; modern is the only shell.
 export default function App(): React.ReactElement {
   return (
     <>
       <AuthOffBanner />
-      {getUiShell() === 'modern' ? <ModernApp /> : <LegacyApp />}
+      <ModernApp />
     </>
   );
 }

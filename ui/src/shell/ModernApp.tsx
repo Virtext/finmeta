@@ -18,7 +18,9 @@ import { SettingsShell } from './SettingsShell';
 import { ActivityShell } from './ActivityShell';
 import { HealthShell } from './HealthShell';
 import { CommandPalette } from './CommandPalette';
-import { NotBuiltYet } from './NotBuiltYet';
+import AccountPage from '../components/AccountPage';
+import BackupPage from '../components/BackupPage';
+import { navigate } from './router';
 import { SetupGuidePage } from './SetupGuidePage';
 import { WhatsNewPage } from './WhatsNewPage';
 import './shell.css';
@@ -37,11 +39,14 @@ const TITLES: Record<string, string> = {
   settings: 'Settings',
   setup: 'Setup guide',
   'whats-new': "What's new",
+  account: 'Account',
+  backup: 'Backup & restore',
 };
 
 function ModernShell(): React.ReactElement {
   const path = useHashPath();
-  const section = path.split('/')[1] || 'overview';
+  const first = path.split('/')[1];
+  const section = first && Object.keys(TITLES).includes(first) ? first : 'overview';
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try {
       const stored = localStorage.getItem('finmeta-theme');
@@ -83,7 +88,7 @@ function ModernShell(): React.ReactElement {
   useEffect(() => {
     getLibraries().then((r) => setDryRun(r.dry_run)).catch(() => {});
     getActivity({ limit: 1 }).then((r) => {
-      if (r.active) setActiveRunLabel(`${r.active.action ?? 'run'} · ${r.active.scope ?? 'all'}`);
+      setActiveRunLabel(r.active ? `${r.active.action ?? 'run'} · ${r.active.scope ?? 'all'}` : null);
     }).catch(() => {});
   }, [path]);
 
@@ -116,9 +121,8 @@ function ModernShell(): React.ReactElement {
           {section === 'health' && <HealthShell dryRun={dryRun ?? true} />}
           {section === 'setup' && <SetupGuidePage />}
           {section === 'whats-new' && <WhatsNewPage />}
-          {!['overview', 'library', 'artwork', 'overlays', 'profiles', 'packs', 'collections', 'automation', 'settings', 'activity', 'health', 'setup', 'whats-new'].includes(section) && (
-            <NotBuiltYet title={TITLES[section] ?? section} />
-          )}
+          {section === 'account' && <AccountPage onBack={() => navigate('/overview')} />}
+          {section === 'backup' && <BackupPage onBack={() => navigate('/overview')} />}
         </div>
       </div>
     </div>
@@ -130,7 +134,7 @@ export function ModernApp(): React.ReactElement {
   // See api.ts's onUnauthorized header comment: without this, a session that
   // expires while already inside the modern shell 401s forever with no way
   // back to the login screen -- none of this shell's pages catch
-  // e.isUnauthorized per call site the way LegacyApp.tsx's do.
+  // e.isUnauthorized per call site.
   useEffect(() => {
     onUnauthorized(() => setUnauthed(true));
     return () => onUnauthorized(null);

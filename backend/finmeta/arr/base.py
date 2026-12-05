@@ -1,11 +1,11 @@
-"""Shared base for the Sonarr/Radarr clients (S9f1a).
+"""Shared base for the Sonarr/Radarr clients.
 
 Both apps speak the same v3 API shape: JSON with an ``X-Api-Key`` header.
-Read-only except for operator-triggered writes (approved 2026-11-28), each
+Read-only except for user-triggered writes, each
 pinned to its callers by tests/test_arr.py:
 - :meth:`ArrClient.set_image_writing` (``_put``) turns the app's own metadata
   image writing off/on, which otherwise overwrites Finmeta's poster.jpg.
-- ``RadarrClient.rescan_movie`` / ``manual_import`` (``_post``): the S15
+- ``RadarrClient.rescan_movie`` / ``manual_import`` (``_post``): the
   duplicate handover, so Radarr points at the copy that stays.
 """
 from __future__ import annotations
@@ -32,7 +32,7 @@ class ArrClient:
                  client: Optional[httpx.Client] = None) -> None:
         self.url = str(url).rstrip("/")
         self.api_key = api_key or ""
-        # The instance URL is operator-supplied and arrives here straight from
+        # The instance URL is user-supplied and arrives here straight from
         # POST /api/services/{sonarr|radarr}/test-config, so restrict the
         # scheme (CLAUDE.md §5 SSRF). Redirects stay off (httpx's default), so
         # an upstream cannot bounce the request elsewhere either. This remains
@@ -65,18 +65,9 @@ class ArrClient:
     def _raise_for(resp: httpx.Response) -> None:
         """Raise on a non-2xx, WITHOUT the response body.
 
-        Audit 2026-11-11 "A2": this client's URL is operator-supplied (from
-        ``POST /api/services/{sonarr|radarr}/test-config``, before an
-        instance is even saved), and SECURITY_REVIEW.md "M5" rated the
-        resulting request "a weak port-scan primitive at worst ... only
-        {ok, latency_ms, version} comes back, never a response body" -- that
-        was only true as long as this exception's message stayed out of the
-        HTTP response, and it previously embedded up to 300 bytes of
-        whatever the target returned (``resp.text[:300]``). Combined with
-        ``test_arr_config`` resolving ANY stored secret by name (fixed
-        separately, same audit item), that made the route capable of
-        sending a real credential to an attacker-chosen URL and reading
-        back part of what came back -- not blind at all. Status code only.
+        Audit A2: the URL can be user-supplied (test-config, before an
+        instance is saved), so echoing the body would turn that blind request
+        into a read primitive. Status code only.
         """
         if resp.status_code >= 400:
             raise ArrError(

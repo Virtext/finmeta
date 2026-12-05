@@ -371,3 +371,42 @@ def test_silo_collage_is_no_poster_and_the_tag_ignores_the_url_signature():
     assert tags == {"Top": {}, "Own": {
         "Primary": "/api/v2/artwork/collection-images/c/poster/w300.d.webp"}}
     client.close()
+
+
+@respx.mock
+def test_silo_poster_on_another_host_is_not_fetched_with_the_key():
+    # Audit 2026-12-05 #13: urljoin with an absolute/protocol-relative URL
+    # would have sent the Bearer key to that other host.
+    client = _silo()
+    _silo_info()
+    respx.get("http://web/api/v2/admin/collections").mock(return_value=httpx.Response(200, json={
+        "items": [{"id": "1", "title": "A", "poster_url": "https://cdn.example/p.jpg"},
+                  {"id": "2", "title": "B", "poster_url": "//cdn.example/p.jpg"}]}))
+    other = respx.get(url__regex=r"https://cdn\.example/.*").mock(return_value=httpx.Response(200))
+    client.get_collections()
+    assert client.get_image_bytes("1", "Primary") is None
+    assert client.get_image_bytes("2", "Primary") is None
+    assert not other.called
+    client.close()
+
+
+@respx.mock
+def test_silo_collection_whose_member_add_fails_is_still_returned():
+    # Audit 2026-12-05 #12: without the id the run never records the collection
+    # as Finmeta's, and every later run refuses it as "not created by Finmeta".
+    client = _silo()
+    _silo_info()
+    respx.get("http://jf/Items").mock(return_value=httpx.Response(200, json={"Items": [
+        {"Id": "aa-1", "Type": "Movie", "Path": "/silo/1.mkv", "ProviderIds": {"Tmdb": "105"}}],
+        "TotalRecordCount": 1}))
+    respx.get("http://web/api/v2/admin/catalog/items").mock(return_value=httpx.Response(200, json={
+        "items": [{"type": "movie", "content_id": "movie-tmdb-105", "tmdb_id": "105",
+                   "library_ids": ["1"], "versions": [{"file_path": "/m/105.mkv"}]}],
+        "page": {"has_more": False}}))
+    respx.post("http://web/api/v2/admin/collections").mock(return_value=httpx.Response(
+        201, json={"id": "77", "title": "N", "item_count": 0, "poster_url": ""}))
+    respx.put(url__regex=r"http://web/api/v2/admin/collections/77/items/.*").mock(
+        return_value=httpx.Response(500))
+    client.get_items()
+    assert client.create_collection("N", ["aa-1"]) == {"Id": "77"}
+    client.close()

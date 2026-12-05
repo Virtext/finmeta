@@ -34,11 +34,8 @@ from finmeta.api.auth import AuthStore, SessionManager, LoginRateLimiter
 DEFAULT_CONFIG_PATH = "config/config.yml"
 
 
-#: Cap on AppContext._cache (audit 2026-11-11 "C3"): browsing a library adds
-#: one entry per item viewed plus one per page, and nothing ever evicted
-#: them -- a steady memory climb on a long-lived instance with a large
-#: library. An LRU of this size comfortably covers one operator's working
-#: set (a library's worth of browsing) while bounding worst case.
+#: Cap on AppContext._cache (audit C3): browsing adds one entry per item and
+#: per page; an LRU of this size covers a library's worth of browsing.
 _PLAN_CACHE_MAX_ENTRIES = 64
 _log = logging.getLogger(__name__)
 
@@ -79,13 +76,9 @@ class AppContext:
         # item (Jellyfin can fire more than one per import) only queues once.
         self._webhook_queue: List[str] = []
         self._webhook_queued_set: set = set()
-        # Scheduled library-scoped runs waiting for the slot. A schedule that
-        # names several libraries used to add one cron job PER library on the
-        # same trigger: they all fired at once, the first won the single run
-        # slot and the rest were dropped with "a run is already in progress"
-        # and never retried (confirmed live 2026-11-06 -- the operator's
-        # nightly apply only ever ran one of its three libraries). Queued on
-        # the same FIFO treatment as the webhook items above instead.
+        # Scheduled library-scoped runs waiting for the slot. Queued FIFO like
+        # the webhook items above, so a schedule naming several libraries runs
+        # them all instead of losing all but the first to the single run slot.
         self._library_queue: List[tuple] = []
         self._library_queued_set: set = set()
         self._cache: "OrderedDict[tuple, WritePlan]" = OrderedDict()
@@ -104,7 +97,7 @@ class AppContext:
         migrate_server_secret(self._cfg, self.secrets, self._config_dir / ".server-key-migrated")
         self.auth = AuthStore(self._config_dir)
         # secretspec.secret_specs consults the store for already-saved instance
-        # keys whose config entry does not exist yet (S9d2-fix2 step 0a).
+        # keys whose config entry does not exist yet.
         self.secrets_store = self.secrets
         self.sessions = SessionManager()
         self.login_limiter = LoginRateLimiter()
@@ -135,11 +128,11 @@ class AppContext:
         try:
             run = jobs.get_run(self._db_path, run_id) or {}
             detail = f"{run.get('action') or ''} · {run.get('scope') or ''}"
-            # Count only: error lines can carry titles or media paths (operator 2026-12-04).
+            # Count only: error lines can carry titles or media paths.
             n = sum(1 for e in jobs.get_job_log(self._db_path, run_id) if e["level"] == "error")
             if n:
                 detail += f" · {n} error{'s' if n != 1 else ''}"
-            # One row per action+scope: repeated failures merge into a ×N count (operator 2026-12-04).
+            # One row per action+scope: repeated failures merge into a ×N count.
             key = f"run_failed:{run.get('action') or ''}:{run.get('scope') or ''}"
             alerts.record("run_failed", key, "Run failed", detail, "#/activity")
         except Exception:  # noqa: BLE001 - never break the run's finish hook
@@ -212,12 +205,8 @@ class AppContext:
         and the media roots from ``path_mappings`` -- and NOT ``config_dir``
         itself, which also holds ``secrets.yml`` / ``auth.yml`` /
         ``config.yml``. See ``api.proxy`` for why the ref cannot be trusted.
-
-        Delegates to ``engine.candidate_ref.default_allowed_roots`` (audit
-        2026-11-11): ``engine/plan_builder.py`` needs this exact same policy
-        for a stored manual override and cannot import this api-layer class,
-        so the computation itself now lives in the engine package with this
-        method as its one caller here.
+        Delegates to ``engine.candidate_ref.default_allowed_roots``, which
+        plan_builder shares.
         """
         from finmeta.engine.candidate_ref import default_allowed_roots
         return default_allowed_roots(cfg or self.config, self._config_dir)
@@ -286,17 +275,14 @@ class AppContext:
             data = _yaml.safe_load(yaml_text)
         except _yaml.YAMLError as exc:
             raise ConfigError(f"invalid YAML: {exc}") from exc
-        # S9d2-fix2 step B: redacted secret values come back in the raw YAML as
-        # the fixed marker string (or empty). Restore the STORED value for those
-        # fields so a GET -> PUT round-trip never loses or corrupts them; the
-        # marker itself is never persisted. Re-serialize from the restored dict.
+        # Redacted secret values come back in the raw YAML as the fixed marker
+        # string (or empty). Restore the STORED value for those fields so a
+        # GET -> PUT round-trip never loses or corrupts them; the marker itself
+        # is never persisted. Re-serialize from the restored dict.
         if isinstance(data, dict):
             data = self._restore_redacted_secrets(data)
-            # S9d4c Fase A step 5: GET /api/config's `parsed` annotates each
-            # media_apps instance with api_key_valid (S9f1b step 4) for display
-            # only -- strip it here so a GET -> edit -> PUT round trip that
-            # (accidentally or not) carries it along never 400s on an unknown
-            # field, and it's never written to disk.
+            # Strip the display-only api_key_valid so a GET -> PUT round trip
+            # carrying it never 400s and it is never written to disk.
             data = self._strip_readonly_media_app_fields(data)
             # Re-serialize from the restored dict so the stored values — not the
             # marker — are what gets written to disk.
@@ -309,19 +295,9 @@ class AppContext:
         write_text_atomic(self.last_good_path(), self._config_path.read_text())
         with self._cfg_lock:
             self._apply_config(cfg)
-        # Audit 2026-11-11 "B7": config.yml -- the file whose loss stops the
-        # app from starting at all -- used to be written with a plain
-        # Path.write_text(), which truncates the file before writing the
-        # new content. A crash, a full disk or a container kill mid-write
-        # left a truncated or empty config.yml, discovered only on the next
-        # restart. write_text_atomic (temp file in the same directory +
-        # fsync + os.replace) means a reader always sees either the whole
-        # old file or the whole new one, the same guarantee secrets.yml/
-        # auth.yml already had (api.atomic, "H3"). (The in-memory config
-        # was already applied above regardless -- a failed write here
-        # would leave memory NEW and disk OLD, which the previous
-        # docstring here described backwards; this does not change that
-        # ordering, only makes the write itself safe.)
+        # Audit B7: atomic write (temp + fsync + os.replace), so a crash
+        # mid-write never leaves a truncated config.yml that stops the app
+        # from starting. The in-memory config is already applied above.
         write_text_atomic(
             self._config_path,
             yaml_text if yaml_text.endswith("\n") else yaml_text + "\n")
@@ -342,7 +318,7 @@ class AppContext:
     def _strip_readonly_media_app_fields(data):
         """Remove server-computed fields (``api_key_valid``) GET /api/config
         annotates media_apps instances with -- never valid input, must never
-        be persisted (S9d4c Fase A step 5)."""
+        be persisted."""
         apps = data.get("media_apps") if isinstance(data, dict) else None
         if not isinstance(apps, dict):
             return data
@@ -370,7 +346,7 @@ class AppContext:
                 # Restore a known secret NAME for this instance (one that exists
                 # in the store). Never restore a raw value: config holds NAMES,
                 # the store holds VALUES. If no known name exists, degrade to
-                # empty — the operator re-enters the key in the UI.
+                # empty — the user re-enters the key in the UI.
                 container[key] = self._known_secret_name_for(container.get("name")) or ""
             elif val == "":
                 if prev_name and self.secrets.has(prev_name):
@@ -405,7 +381,7 @@ class AppContext:
         lg = self.last_good_path()
         if not lg.is_file():
             return False
-        write_text_atomic(self._config_path, lg.read_text())  # audit "B7"
+        write_text_atomic(self._config_path, lg.read_text())  # audit B7
         ok, _err = self.reload()
         return ok
 
@@ -507,10 +483,10 @@ class AppContext:
             return plan
         item_ids = [ip.item_id for ip in plan.items]
         ovs = self.overrides.all_by_item(item_ids)
-        # Audit 2026-11-11 "A1"/"B5": a stored override ref is hashed/fetched
-        # through the same allowed-roots policy as the proxy and plan_builder.
+        # Audit A1/B5: a stored override ref is hashed/fetched through the
+        # same allowed-roots policy as the proxy and plan_builder.
         plan = apply_overrides(plan, ovs, allowed_roots=self.proxy_roots())
-        skips = self.overrides.skipped_by_item(item_ids)  # S9d4b per-row skip
+        skips = self.overrides.skipped_by_item(item_ids)  # per-row skip
         return apply_skips(plan, skips)
 
     def invalidate_plans(self) -> None:
@@ -522,16 +498,11 @@ class AppContext:
                       source: Optional[str] = None) -> None:
         """Store (or clear) a manual candidate pick for ``item_id``/``kind``.
 
-        Audit 2026-11-11 "A1": ``ref`` is validated against
-        ``engine.candidate_ref`` policy BEFORE it is ever written to
-        ``overrides.db`` -- this route used to store any string verbatim,
-        which let a session user turn an arbitrary local path (e.g.
-        ``config/secrets.yml``) into a poster ``FileWrite.source_ref`` that
-        the executor would then write into the media tree and the proxy
-        would then serve back byte-for-byte. Raises
-        ``engine.candidate_ref.RefNotAllowed`` for the caller (the route) to
-        turn into a 422 -- never silently accepted and never silently
-        dropped.
+        Audit A1: ``ref`` is validated against ``engine.candidate_ref`` policy
+        BEFORE it is written to ``overrides.db``; otherwise a session user
+        could turn any local path (e.g. ``config/secrets.yml``) into a poster
+        source the executor writes and the proxy serves. Raises
+        ``engine.candidate_ref.RefNotAllowed`` for the route to turn into a 422.
         """
         if ref:
             from finmeta.engine.candidate_ref import validate as _validate_ref
@@ -551,9 +522,7 @@ class AppContext:
     def active_run_scope(self) -> Optional[Dict[str, Optional[str]]]:
         """``{action, library, item_id}`` for whatever ``active_run`` is, or
         ``None`` when no run is active -- lets a client that reconnects after
-        a page reload (job status was otherwise only ever held in the
-        frontend's own in-memory state, see STATE.md "job status lost on
-        page reload") work out WHICH panel to resume polling into, not just
+        a page reload work out WHICH panel to resume polling into, not just
         that something is running."""
         with self._claim_lock:
             return dict(self._active_run_scope) if self._active_run_scope else None
@@ -592,9 +561,8 @@ class AppContext:
     def queue_library_run(self, action: str, library: Optional[str], tier: int = 1) -> None:
         """Remember a scheduled library-scoped run that could not start yet.
 
-        ``library=None`` (audit 2026-11-11 "B9") represents the "all
-        configured libraries" scope -- a perfectly valid queue key, just
-        like any named library.
+        ``library=None`` (audit B9) represents the "all configured libraries"
+        scope -- a valid queue key, like any named library.
 
         Drained one at a time by ``run_service._worker`` as each run releases
         the slot, exactly like ``queue_webhook_item``. Deduped: a schedule
@@ -603,7 +571,7 @@ class AppContext:
 
         ``tier`` is part of the key, and part of what comes back out: a
         scheduled deep scan whose later libraries were queued must not
-        silently run them as plain scans (S10c).
+        silently run them as plain scans.
         """
         key = (action, library, int(tier))
         with self._claim_lock:
@@ -621,17 +589,13 @@ class AppContext:
             return key
 
     def peek_webhook_queue(self) -> List[str]:
-        """Snapshot of the pending single-item FIFO (S11a).
-
-        Read-only and under the same lock the queue itself uses: the Activity
-        Center must be able to SHOW pending work, which until now existed
-        with no way to see it.
-        """
+        """Snapshot of the pending single-item FIFO, read under the queue's
+        own lock (the Activity Center shows pending work)."""
         with self._claim_lock:
             return list(self._webhook_queue)
 
     def peek_library_queue(self) -> List[tuple]:
-        """Snapshot of the pending ``(action, library, tier)`` queue (S11a)."""
+        """Snapshot of the pending ``(action, library, tier)`` queue."""
         with self._claim_lock:
             return list(self._library_queue)
 
@@ -658,13 +622,9 @@ class AppContext:
     def clear_queues(self) -> int:
         """Drop every pending item/library run. Returns how many were dropped.
 
-        Operator-requested 2026-11-10: a bulk "fix all" can queue hundreds
-        of single-item runs (each ~5-7s of live provider lookups) behind
-        whichever one is currently running -- dropping them one at a time
-        via drop_webhook_item/drop_library_run is not a realistic way out
-        of that. Does NOT touch the run that is active right now (there is
-        no cancellation point inside a running apply) -- only what has not
-        started yet.
+        A bulk "fix all" can queue hundreds of single-item runs; this clears
+        them in one go. Does NOT touch the active run (there is no
+        cancellation point inside a running apply).
         """
         with self._claim_lock:
             n = len(self._webhook_queue) + len(self._library_queue)

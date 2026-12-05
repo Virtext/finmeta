@@ -241,7 +241,7 @@ class MediaAppsConfig(_Strict):
     @model_validator(mode="before")
     @classmethod
     def _migrate_legacy_instances(cls, data):
-        """Migrate the S9b2 single ``instances`` list (config shape only) into
+        """Migrate the legacy single ``instances`` list (config shape only) into
         the ``sonarr``/``radarr`` lists. Instances whose name mentions Sonarr go
         to sonarr; everything else to radarr. The old key is dropped."""
         if isinstance(data, dict) and "instances" in data:
@@ -387,6 +387,17 @@ class Metadata(_Strict):
 
 
 
+def _check_cron_expr(v: str) -> str:
+    """Validate with the parser the scheduler itself uses (croniter accepted
+    `@daily` and 6-field forms that APScheduler then refused at startup)."""
+    from apscheduler.triggers.cron import CronTrigger
+    try:
+        CronTrigger.from_crontab(v, timezone="UTC")
+    except ValueError:
+        raise ValueError(f"invalid cron expression: {v!r}") from None
+    return v
+
+
 class ArtworkSelection(_Strict):
     """Which candidate is picked automatically per artwork kind (S9d4a)."""
     preset: Literal["best_rated", "random_top_n"] = Field(
@@ -437,10 +448,7 @@ class PosterRotation(_Strict):
     @field_validator("cron")
     @classmethod
     def _check_cron(cls, v: str) -> str:
-        from croniter import croniter
-        if not croniter.is_valid(v):
-            raise ValueError(f"invalid cron expression: {v!r}")
-        return v
+        return _check_cron_expr(v)
 
 
 class MovieArtwork(_Strict):
@@ -567,8 +575,8 @@ class _LibraryBase(_Strict):
 
     @model_validator(mode="after")
     def _apply_poster_rotation_requirements(self) -> "_LibraryBase":
-        """Rotation only does anything visible with random_top_n/top_n>=2
-        (operator decision 2026-10-25: auto-fix rather than silently no-op)."""
+        """Rotation only does anything visible with random_top_n/top_n>=2,
+        so enabling it auto-fixes the selection rather than silently no-op."""
         if self.poster_rotation.enabled:
             sel = self.artwork_selection or ArtworkSelection()
             sel.preset = "random_top_n"
@@ -738,7 +746,7 @@ class OverlaysConfig(_Strict):
     @model_validator(mode="before")
     @classmethod
     def _migrate_legacy_logo_pack(cls, data):
-        """Accept legacy single-value ``logo_pack`` (S9c8) as a one-entry list."""
+        """Accept legacy single-value ``logo_pack`` as a one-entry list."""
         if isinstance(data, dict) and "logo_packs" not in data and "logo_pack" in data:
             v = data.pop("logo_pack")
             data["logo_packs"] = [v] if v else []
@@ -1197,7 +1205,8 @@ class NtfyChannel(_Strict):
         default="", description="Full ntfy topic URL, e.g. https://ntfy.sh/my-finmeta.",
         json_schema_extra={"help": "The topic URL including the server, e.g. "
         "`https://ntfy.sh/my-finmeta` or `http://ntfy.lan/finmeta`. On the public ntfy.sh "
-        "server anyone who knows the topic name can read it, so pick a hard-to-guess name or use "
+        "server anyone who knows the topic name can read it, and this URL is stored in config.yml "
+        "and in backups, so pick a hard-to-guess name or use "
         "an access token. Must be http:// or https://."})
 
 
@@ -1310,10 +1319,7 @@ class Schedule(_Strict):
     @field_validator("cron")
     @classmethod
     def _check_cron(cls, v: str) -> str:
-        from croniter import croniter
-        if not croniter.is_valid(v):
-            raise ValueError(f"invalid cron expression: {v!r}")
-        return v
+        return _check_cron_expr(v)
 
 
 # ---------------------------------------------------------------------------
@@ -1505,22 +1511,17 @@ class Config(_Strict):
 
     @model_validator(mode="after")
     def _migrate_overlays_list_to_auto_profile(self) -> "Config":
-        """S9d4c step 2b: single source of truth for overlays.
+        """Single source of truth for overlays.
 
         A library with a non-empty (deprecated) ``overlays`` list and either
-        no ``overlay_profile`` or a profile that has no ``elements`` key gets
+        no ``overlay_profile`` or a profile without an ``elements`` key gets
         an auto-generated profile ``<library>-auto`` holding that list
-        (merged with whatever other keys the referenced profile already had,
-        e.g. ``style``/``format_rules``), and ``overlay_profile`` is pointed
-        at it. From here on, only the profile is consulted anywhere
-        (plan_builder, UI) -- the list is a read-only migration source, never
-        consulted again directly. A profile that already defines `elements`
-        (even an empty list, meaning "intentionally no overlays") is left
-        alone: its author already made an explicit choice. A reference to a
-        profile that does not exist at all is left alone too -- that is an
-        invalid reference, not "no profile"/"profile without elements", and
-        must still fail _check_references below instead of being silently
-        papered over.
+        (merged with the referenced profile's other keys, e.g.
+        ``style``/``format_rules``), and ``overlay_profile`` points at it;
+        only the profile is consulted from then on. A profile that already
+        defines `elements` (even empty = "no overlays") is left alone, and so
+        is a reference to a missing profile, which must still fail
+        _check_references below.
         """
         for name, lc in self.libraries.items():
             overlay_list = list(getattr(lc, "overlays", None) or [])

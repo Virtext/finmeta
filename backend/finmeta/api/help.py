@@ -76,9 +76,9 @@ def _json_safe(val: Any) -> Any:
 
 
 def _field_default(info: FieldInfo) -> Tuple[bool, Any]:
-    """``(has_default, default_value)`` for one field -- SPEC_S13.md S13b item
-    3 ("reset to default ... from the Pydantic defaults, never a hand-written
-    list"). A required field (``server.url`` etc.) has nothing to reset to."""
+    """``(has_default, default_value)`` for one field, from the Pydantic
+    defaults (never a hand-written list). A required field (``server.url``
+    etc.) has nothing to reset to."""
     if info.is_required():
         return False, None
     try:
@@ -92,7 +92,7 @@ def config_help(model_cls: type = Config) -> Dict[str, Dict[str, Any]]:
     "default": ..., "tier": ...}}`` from the Pydantic model annotations (the
     single source of truth for config-field help, defaults AND tiering).
 
-    ``tier`` is SPEC_S13.md S13b item 6 (Basic/Advanced/Expert): one of
+    ``tier`` (Basic/Advanced/Expert): one of
     "basic"/"advanced"/"expert", hand-tagged per field via
     ``json_schema_extra={"tier": ...}`` -- there is no way to infer this from
     a type annotation, so unlike help/default it is NOT automatically
@@ -112,16 +112,6 @@ def config_help(model_cls: type = Config) -> Dict[str, Dict[str, Any]]:
             entry["tier"] = tier
         out[path] = entry
     return out
-
-
-def config_fields_missing_help(model_cls: type = Config) -> list:
-    """Return dotted paths of config fields that lack long help text."""
-    missing = []
-    for path, info in iter_config_fields(model_cls):
-        extra = info.json_schema_extra or {}
-        if not (extra.get("help") or "").strip():
-            missing.append(path)
-    return missing
 
 
 # ---------------------------------------------------------------------------
@@ -243,8 +233,7 @@ FEATURES: Dict[str, Dict[str, str]] = {
                      "long": "The raw config YAML with live schema validation. Edits are validated "
                               "against the schema before applying; the previous config is kept so you "
                               "can undo. Use this for anything the forms don't expose yet."},
-    # 2026-10-22 (S9h2): the remaining tabs never had a top-level "what is
-    # this for" overview — only their individual fields did.
+    # Top-level "what is this for" overview per tab.
     "tab.ratings": {"short": "Rating sources",
                     "long": "For each rating badge (IMDb, Rotten Tomatoes, Metacritic, TMDb, "
                             "Letterboxd, Trakt), choose which provider supplies its value and in what "
@@ -321,9 +310,8 @@ FEATURES: Dict[str, Dict[str, str]] = {
                      "long": "This value is provided by an environment variable, which takes "
                               "precedence over anything typed here. The field is locked because the "
                               "UI value would be ignored."},
-    # 2026-10-22 (S9h1): longer-form narrative content for the "Setup Guide"
-    # tab — not a single setting's tooltip, so it lives here rather than on
-    # a config field.
+    # Longer-form narrative content for the "Setup Guide" tab -- not a single
+    # setting's tooltip, so it lives here rather than on a config field.
     "guide.libraries": {"short": "Libraries",
         "long": "A library in Finmeta is a name you choose (e.g. `Movies`, `Shows`) that points at"
                 " one library on your media server and carries its own settings: managed or not, "
@@ -371,30 +359,6 @@ _JELLYFIN_ONLY_HELP = frozenset({
 })
 
 
-def providers_missing_help() -> list:
-    """Return provider names that lack short/long help.
-
-    Checks the real provider registry (``providers.provider_help_entries``)
-    -- the same one ``build_help`` merges in -- not a separate hardcoded
-    list, so this can't silently drift out of sync with what providers
-    actually exist (a stale local copy covering only 4 of 7 real providers
-    did exactly that until 2026-10-22; removed)."""
-    from finmeta.providers import provider_help_entries
-    missing = []
-    for name, prov in provider_help_entries().items():
-        if not (prov.get("short") or "").strip() or not (prov.get("long") or "").strip():
-            missing.append(name)
-    return missing
-
-
-def features_missing_help() -> list:
-    missing = [k for k, v in FEATURES.items()
-               if not (v.get("short") or "").strip() or not (v.get("long") or "").strip()]
-    return missing
-
-
 __all__ = [
-    "iter_config_fields", "config_help", "config_fields_missing_help",
-    "FEATURES", "build_help",
-    "providers_missing_help", "features_missing_help",
+    "iter_config_fields", "config_help", "FEATURES", "build_help",
 ]

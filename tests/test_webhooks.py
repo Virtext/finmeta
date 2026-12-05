@@ -277,10 +277,10 @@ def test_submit_or_queue_queues_when_run_slot_busy(context):
 # _resolve_apply_target: Episode -> Series, disabled-library filtering
 # ---------------------------------------------------------------------------
 
-from typing import Dict, List, Optional
+from typing import Dict, List
 from finmeta.jellyfin_client.types import Item, Library
 from finmeta.api.routes_webhooks import _resolve_apply_target
-from finmeta.config.models import Config, Metadata, MovieArtwork, ServerConfig, TvArtwork, TvLibrary
+from finmeta.config.models import Config, Metadata, ServerConfig, TvArtwork, TvLibrary
 
 
 class FakeJf:

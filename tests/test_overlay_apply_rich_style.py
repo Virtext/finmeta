@@ -18,8 +18,7 @@ import pytest
 from pydantic import ValidationError
 from PIL import Image
 
-from finmeta.engine.badges import overlay_values
-from finmeta.engine.overlay_render import render_overlay_png
+from _overlay_helpers import render_overlay_png
 from finmeta.engine.plan_builder import _overlay_poster
 from finmeta.engine.style_presets import OverlayStyleDoc
 from finmeta.sources.candidate import Candidate

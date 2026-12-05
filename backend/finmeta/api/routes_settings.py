@@ -37,9 +37,6 @@ from finmeta.api import proxy as proxy_mod
 router = APIRouter(prefix="/api", tags=["settings"])
 
 #: How many items ``POST /api/overlays/preview`` will render in one request.
-#: Previously ``routes_profiles.SAMPLE_SIZE``, shared with the seeded-sample
-#: endpoint that was removed on operator request 2026-10-22; this preview cap
-#: was its only other use, so it moved to where it is actually enforced.
 MAX_PREVIEW_ITEMS = 6
 
 
@@ -59,9 +56,9 @@ def _spec_or_404(ctx: AppContext, name: str):
     for s in secret_specs(ctx.config):
         if s.name == name:
             return s
-    # S9d2-fix2 step A: instance api_keys live in the store under arbitrary
-    # operator-chosen names (or <kind>_<inst>_api_key from the form). The store
-    # is the source of truth, so accept any name that is not otherwise reserved.
+    # Instance api_keys live in the store under arbitrary user-chosen names
+    # (or <kind>_<inst>_api_key from the form). The store is the source of
+    # truth, so accept any name that is not otherwise reserved.
     if is_arr_secret_name(name):
         return SecretSpec(name=name, env_var="", short="Media app API key", long="")
     raise HTTPException(status_code=404, detail=f"unknown secret {name!r}")
@@ -181,18 +178,10 @@ def test_arr_config(app: str, body: ArrTestConfigIn,
     so an existing instance's stored key can be tested without re-entering
     it. Nothing here is logged or stored.
 
-    Audit 2026-11-11 "A2": ``url`` is whatever the caller typed into this
-    form, not yet validated against any saved instance -- and until this
-    fix, ``api_key`` resolved as ANY secret name known to this config,
-    including ``jellyfin_api_key``/``tmdb_key``/etc. Combined, a session
-    user could name ``jellyfin_api_key`` here and an attacker-controlled
-    ``url``, and the real Jellyfin key would be sent to that URL as
-    ``X-Api-Key`` -- not a test of THIS form's own key at all. Only a name
-    matching the Sonarr/Radarr instance-key convention
-    (``is_arr_secret_name``, e.g. ``sonarr_myinstance_api_key``) is ever
-    resolved here now; anything else is sent as a literal string (almost
-    certainly failing the test harmlessly, which is the correct outcome for
-    a typo or a name that isn't one of this app's own secrets).
+    Audit A2: ``url`` is untrusted form input, so only a name matching the
+    Sonarr/Radarr instance-key convention (``is_arr_secret_name``) is ever
+    resolved; anything else (e.g. ``jellyfin_api_key``) is sent as a literal
+    string, so no other secret can be sent to an arbitrary URL.
     """
     if app not in ("sonarr", "radarr"):
         raise HTTPException(status_code=404, detail=f"unknown service {app!r}")
@@ -208,7 +197,7 @@ def test_arr_config(app: str, body: ArrTestConfigIn,
 def test_service(name: str, ctx: AppContext = Depends(get_ctx)) -> dict:
     if ctx.service_testers and name in ctx.service_testers:
         return ctx.service_testers[name](ctx.config)
-    # S9f1a: Sonarr/Radarr instances are addressed as "sonarr:<name>" / "radarr:<name>".
+    # Sonarr/Radarr instances are addressed as "sonarr:<name>" / "radarr:<name>".
     if ":" in name:
         app, inst_name = name.split(":", 1)
         if app in ("sonarr", "radarr"):
@@ -337,11 +326,10 @@ def list_providers(ctx: AppContext = Depends(get_ctx)) -> dict:
 
 @router.get("/services/status")
 def services_status(ctx: AppContext = Depends(get_ctx)) -> dict:
-    """Cached connectivity status for every provider, for the modern UI's
-    Overview "Services" card (SPEC_S14_UI.md P2 deferred this exact card
-    pending a cache design). Disabled providers are reported but never
-    tested -- same rule the Settings UI already follows. Each enabled
-    provider's result is at most 5 minutes stale (providers.cached_test)."""
+    """Cached connectivity status for every provider, for the Overview
+    "Services" card. Disabled providers are reported but never tested. Each
+    enabled provider's result is at most 5 minutes stale
+    (providers.cached_test)."""
     from finmeta.providers import build_providers, cached_test
     out = []
     for p in build_providers(ctx):
@@ -438,26 +426,13 @@ def _preview_inputs(ctx: AppContext, item_id: str, sonarr_index: Optional[dict])
         if not isinstance(by_kind, Exception):
             try:
                 mt = _media_type(item)
-                target_id = item.id
-                if mt == "tvshow":
-                    first_ep = jf.get_items_page(
-                        parent_id=item.id, recursive=True,
-                        include_item_types=["Episode"],
-                        sort_by=["ParentIndexNumber", "IndexNumber"],
-                        sort_order="Ascending", limit=1,
-                    ).items
-                    if first_ep:
-                        target_id = first_ep[0].id
-                # RAW MediaStreams keep every field K9 detection needs (DisplayTitle,
-                # IsForced, ChannelLayout, ColorTransfer); /Items?Ids= accepts the API key.
-                try:
-                    streams_raw = list(jf.get_item_media_streams_raw(target_id))
+                from finmeta.engine.plan_builder import _fetch_item_streams
+                try:  # the same stream source and series stand-in as apply
+                    streams = _fetch_item_streams(item, jf, mt)
                 except Exception:
-                    streams_raw = []
-                streams = streams_raw
-                # S9g1/K7a: same TV-status lookup real applies use, so the
-                # preview's "status" ribbon matches what a real apply would
-                # draw (the editor used to be unable to preview this at all).
+                    streams = []
+                # K7a: same TV-status lookup real applies use, so the
+                # preview's "status" ribbon matches what apply draws.
                 if mt == "tvshow":
                     from finmeta.engine.plan_builder import _tv_status_for_item, build_sonarr_index
                     if sonarr_index is None:
@@ -469,12 +444,8 @@ def _preview_inputs(ctx: AppContext, item_id: str, sonarr_index: Optional[dict])
                     if tv_status_obj:
                         status_key = tv_status_obj.status
                         status_label = tv_status_obj.label
-                    # 2026-10-23: the "network" badge needs TMDb's own
-                    # `networks` field -- operator-reported "I only ever see
-                    # TV status, nothing else" when testing it. A small,
-                    # cached, read-only call (TmdbClient's own TTL cache),
-                    # same tradeoff "status" above already makes -- preview
-                    # couldn't show this at all otherwise.
+                    # The "network" badge needs TMDb's `networks` field; a
+                    # small cached read-only call, same tradeoff as "status".
                     if _tmdb_id:
                         try:
                             details = tmdb.tv_details(_tmdb_id, language=cfg.language)
@@ -518,11 +489,8 @@ def _overlay_preview_source(
     """Resolve an item\u2019s best poster candidate plus its media-stream-derived
     overlay values (resolution/HDR/audio; ratings come from per-source fields).
 
-    ``sonarr_index`` (2026-10-23): pass the caller's already-built index --
-    MAX_PREVIEW_ITEMS calls into this function previously each rebuilt it
-    from scratch (~4s each, found while the operator reported "rendering
-    takes extremely long" testing the new network badge). ``None`` builds it
-    here as a fallback for any other/future caller.
+    ``sonarr_index``: pass the caller's already-built index (building it
+    takes ~4s); ``None`` builds it here.
 
     ``extra`` (optional) receives the ``streams`` and ``rating_sources`` this
     call already worked out, so the endpoint need not fetch them again.
@@ -537,34 +505,16 @@ def _overlay_preview_source(
     if inputs is None:
         return None, {}, set(), None, {}, ""
     data, item, streams, computed, status_key, status_label, network_name = inputs
-    from finmeta.engine.badges import overlay_values, format_rating_value
-    from finmeta.engine.format_rules import detect_all as _detect_all
-    from pathlib import Path as _Path
+    from finmeta.engine.plan_builder import overlay_inputs, rating_values_from
 
     rules = profile_rules if profile_rules is not None else (getattr(cfg.overlays, "format_rules", None) or None)
     if extra is not None:
         extra.update(streams=streams, rating_sources=computed["sources"])
-    values = dict(overlay_values(streams, None, categories_rules=rules, status_label=status_label,
-                                 network=network_name))
-    for key, v in computed["values"].items():
-        if v is not None:
-            values[f"rating_{key}"] = format_rating_value(key, v)
-
-    # Same raw per-category winning-rule dicts plan_builder._overlay_poster
-    # feeds into resolve_profile_pack_image, so a per-profile Kometa-import
-    # pack's resolution/hdr/audio badges preview exactly as a real apply
-    # would render them (SPEC's "preview == apply" invariant, image_pack_
-    # resolve.py's docstring). No TMDb vote_average here (preview never
-    # fetches TMDb details -- see note above), so a pack category using the
-    # rating_tier matcher simply won't preview; matches existing behavior.
-    _det = _detect_all(streams or [], rules)
-    k9m = {"resolution": _det.get("resolution"), "hdr": _det.get("dynamic_range"),
-           "audio": _det.get("audio")}
-    # Same fix as plan_builder._overlay_poster (2026-10-27): filename_regex pack
-    # categories match against the actual media FILE's name, not item.name
-    # (Jellyfin's clean display title) -- see that module for the full story.
-    _item_path = getattr(item, "path", None)
-    filename = _Path(_item_path).stem if _item_path else ""
+    # Same inputs as a real apply (plan_builder._overlay_poster). No TMDb
+    # vote here: preview never fetches details, so rating_tier pack matchers don't preview.
+    values, k9m, filename, _det = overlay_inputs(
+        streams or [], rules, vote=None, status_label=status_label, network=network_name,
+        rating_values=rating_values_from(computed["values"]), item_path=getattr(item, "path", None))
 
     sample: set[str] = set()
     # Preview-only placeholders: ONLY when the editor's explicit "Sample data"
@@ -596,7 +546,7 @@ def overlays_preview(body: OverlayPreviewIn, ctx: AppContext = Depends(get_ctx))
     from finmeta.engine.overlay_render import render_overlay_jpeg
     from finmeta.engine.style_presets import OverlayStyleDoc
 
-    # S9d2-fix: optional profile — build the preview with that profile's style +
+    # Optional profile: build the preview with that profile's style +
     # format_rules (plan_builder helpers), leaving user_styles/global alone.
     prof = None
     if body.profile:
@@ -631,12 +581,9 @@ def overlays_preview(body: OverlayPreviewIn, ctx: AppContext = Depends(get_ctx))
     except Exception as exc:
         raise HTTPException(status_code=422, detail=f"invalid overlay style: {exc}") from exc
 
-    # 2026-10-23: one Sonarr fetch for the whole request (~4s), not one per
-    # preview item -- up to MAX_PREVIEW_ITEMS calls into _overlay_preview_source
-    # were each rebuilding it from scratch. Same "one lookup, not per show"
-    # rule plan_builder.build_plan already follows for a real apply.
-    # Only the TV-status badge reads it; skipping it otherwise saves those
-    # seconds on every Overlay Studio drag (operator-reported 2026-11-15).
+    # One Sonarr fetch for the whole request (~4s), not one per preview item,
+    # and only when the TV-status badge needs it (every Overlay Studio drag
+    # re-renders).
     from finmeta.engine.plan_builder import SONARR_ROWS_TTL, build_sonarr_index
     _status_el = (doc_json.get("elements") or {}).get("status") or {}
     sonarr_index = (build_sonarr_index(ctx.config, ctx.secrets, max_age=SONARR_ROWS_TTL)
@@ -653,19 +600,16 @@ def overlays_preview(body: OverlayPreviewIn, ctx: AppContext = Depends(get_ctx))
                 sonarr_index=sonarr_index, extra=extra)
             if not poster_bytes:
                 raise ValueError("no poster for this item -- is Poster turned on for its library?")
-            # S9d4c: the UI's "Base image" / "With overlay" comparison must be
-            # the SAME candidate -- return the exact pre-compositing bytes
-            # this preview is about to render on top of, instead of the UI
-            # separately resolving its own "base" via the plan (a DIFFERENT
-            # candidate-selection path that can legitimately pick a different
-            # image, confusing operators into thinking the overlay "isn't
-            # applying" when really two different posters were being shown).
+            # The UI's "Base image" / "With overlay" comparison must show the
+            # SAME candidate: return the exact pre-compositing bytes rather than
+            # let the UI resolve its own base via the plan (which can pick a
+            # different image).
             try:
                 import io as _io
                 from PIL import Image as _PILImage
                 _im = _PILImage.open(_io.BytesIO(poster_bytes))
                 # natural size the `layout` rects are in; the canvas must not
-                # guess it from a not-yet-loaded <img> (2026-11-15 drift bug)
+                # guess it from a not-yet-loaded <img>.
                 entry["size"] = [_im.width, _im.height]
                 _fmt = (_im.format or "JPEG").lower()
                 _mime = {"jpeg": "image/jpeg", "jpg": "image/jpeg", "png": "image/png",

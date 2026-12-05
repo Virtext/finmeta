@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from finmeta import __version__
 from finmeta.engine.diff import diff_file
-from finmeta.engine.plan import ItemPlan, WritePlan
+from finmeta.engine.plan import ItemPlan
 from finmeta.engine.plan_builder import _profile_overlay_names, warm_sonarr
 from finmeta.jellyfin_client.client import JellyfinError
 
@@ -20,10 +20,8 @@ from finmeta.config.secretspec import valid_api_key_ref
 
 router = APIRouter(prefix="/api", tags=["core"])
 
-# SPEC_S14_UI.md P3 follow-up: Library page bulk selection. Same cap
-# routes_scans.py's fix_findings uses for the same reason -- an unbounded
-# selection turning into an unbounded number of run submissions/queue
-# entries in one request.
+# Library page bulk selection cap, same reason as routes_scans.fix_findings:
+# an unbounded selection must not become unbounded run submissions.
 MAX_BULK_ITEMS = 50
 
 
@@ -50,32 +48,15 @@ def _item_entries(item: ItemPlan) -> tuple:
             "target_path": e.target_path, "source_ref": e.source_ref,
         })
     if not item.files:
-        # NOT a TMDb match failure: an item that genuinely failed to match
-        # never reaches this function at all (plan_builder puts it in
-        # plan.unmatched with a reason instead -- see build_plan's Movie/
-        # Series branches). Every ItemPlan here was matched; "no files" means
-        # nothing was generated for it (path mapping couldn't resolve its
-        # folder, or every metadata/artwork/overlay setting is off for its
-        # library) -- "unmatched" was a misleading label for that and looked
-        # exactly like the real thing (reported live: a library with several
-        # genuinely-unmatched shows made every OTHER, successfully-matched-
-        # but-nothing-enabled item look identically broken).
+        # NOT a TMDb match failure (those go to plan.unmatched): every
+        # ItemPlan here matched, and "no files" means nothing was generated
+        # (unresolved path mapping, or every setting is off for its library).
         status = "empty"
     elif counts["create"] or counts["update"]:
         status = "changes"
     else:
         status = "clean"
     return entries, counts, status
-
-
-def _item_view(item: ItemPlan) -> dict:
-    entries, counts, status = _item_entries(item)
-    return {
-        "item_id": item.item_id, "item_name": item.item_name,
-        "media_type": item.media_type, "tmdb_id": item.tmdb_id,
-        "matched_by": item.matched_by, "files": entries,
-        "diff": counts, "status": status,
-    }
 
 
 @router.get("/health")
@@ -98,13 +79,9 @@ def libraries(ctx: AppContext = Depends(get_ctx)) -> dict:
     for name, lib in cfg.libraries.items():
         art = lib.artwork
         art_fields = [k for k in art.model_dump() if getattr(art, k, False)]
-        # `lib.overlays` is the deprecated per-library kind list (Fase A step
-        # 2b: config-load auto-migrates it into a profile, and only the
-        # profile is used from then on) -- showing it here told the operator
-        # nothing about what overlays a library actually gets once it's been
-        # migrated to a profile. `overlay_profile`/`overlay_element_count` are
-        # the same single source of truth /libraries/{name}/items already
-        # reports.
+        # `lib.overlays` is the deprecated per-library kind list (migrated into
+        # a profile at config load), so report the profile and its element
+        # count instead, same as /libraries/{name}/items/light.
         overlay_elements = _profile_overlay_names(lib, cfg)
         out.append({
             "name": name, "type": lib.type,
@@ -115,10 +92,6 @@ def libraries(ctx: AppContext = Depends(get_ctx)) -> dict:
             "overlay_element_count": len(overlay_elements),
             "artwork_enabled": art_fields,
         })
-    # `sample_size` was exposed here (S9d4c Fase A step 5) only so
-    # SamplePreview.tsx could stop hardcoding it. That widget and the sample
-    # endpoint were both removed on operator request 2026-10-22, so the field
-    # went with them instead of lingering as a value nothing reads.
     return {"libraries": out, "dry_run": cfg.dry_run}
 
 
@@ -156,7 +129,7 @@ def jellyfin_libraries(ctx: AppContext = Depends(get_ctx)) -> dict:
 
 
 def _jellyfin_502_detail(exc: Exception) -> str:
-    """Map a plan-build exception to an operator-friendly 502 detail.
+    """Map a plan-build exception to a user-friendly 502 detail.
 
     A 401 from Jellyfin means the API key was rejected — say so explicitly
     instead of dumping the raw upstream message."""
@@ -182,23 +155,14 @@ def library_items_light(
 ) -> dict:
     """Jellyfin-only item list: no TMDb/fanart/etc. lookups, no WritePlan.
 
-    2026-10-23: even paginated, a full per-item plan build is ~7s/item
-    (cold network calls) -- unusable as the thing that renders the moment
-    you open a library. This is what the browser now loads first (names
-    only, for the search box); the full diff/status for one specific item
-    is still fetched on demand via GET /items/{item_id}/plan the moment you
-    select it, same as before.
+    A full per-item plan build is ~7s/item, so the library view loads this
+    first; one item's full plan comes on demand via GET /items/{item_id}/plan.
 
-    Pagination fix (2026-10-30): this used to fetch the WHOLE library with
-    no Limit/IncludeItemTypes, recursive -- for a TV library that also
-    pulls every season and episode with Path/ProviderIds/Overview. On a
-    tester's large library that single call timed out (httpx.ReadTimeout
-    at both 30s and 120s). Now bounded (`limit`/`offset`, default 100,
-    1-500) and type-filtered (Movie/Series only) at Jellyfin via
-    get_items_page(), with minimal fields (no Path/ProviderIds/Overview --
-    this endpoint never reads them). `search` forwards to Jellyfin's own
-    SearchTerm so the UI's search box keeps working across pages without
-    loading everything client-side.
+    Bounded (`limit`/`offset`, default 100, 1-500) and type-filtered
+    (Movie/Series only) at Jellyfin via get_items_page(), with minimal fields:
+    an unfiltered recursive fetch also pulls every season/episode and times
+    out on large libraries. `search` forwards to Jellyfin's SearchTerm so the
+    search box works across pages.
     """
     if name not in ctx.config.libraries:
         raise HTTPException(status_code=404, detail=f"unknown library {name!r}")
@@ -228,16 +192,9 @@ def library_items_light(
         {"item_id": it.id, "item_name": it.name,
          "media_type": "movie" if it.type == "Movie" else "tvshow",
          # Jellyfin's own Primary ImageTag -- appended to the poster-grid
-         # image URL (itemImageUrl) as a cache-buster. Added 2026-11-15:
-         # GET /items/{id}/image serves `Cache-Control: public, max-age=3600`
-         # on a URL with no version info at all, which was fine while nothing
-         # in the app changed an item's own current image bytes without
-         # Jellyfin also changing which image is shown -- "Remove overlays"
-         # and poster rotation's "Run now" both broke that assumption (same
-         # image slot, new bytes), so the browser kept serving an hour-old
-         # cached poster after a successful apply. The real Jellyfin ImageTag
-         # changes whenever the image does, so threading it into the URL
-         # fixes the cache key instead of just shortening the window.
+         # image URL (itemImageUrl) as a cache-buster: the image endpoint is
+         # cached for an hour, and an apply can change the bytes in the same
+         # image slot. The tag changes whenever the image does.
          "poster_tag": it.image_tags.get("Primary"),
          "year": it.production_year}
         for it in page_items
@@ -264,69 +221,6 @@ def library_items_light(
     }
 
 
-@router.get("/libraries/{name}/items")
-def library_items(
-    name: str, ctx: AppContext = Depends(get_ctx),
-    # Audit 2026-11-11 "C5": this used to default to None, which
-    # plan_builder.build_plan treats as "fetch the WHOLE library" --
-    # ~7s/item (cold TMDb/fanart/etc. lookups) synchronously inside this
-    # request thread, with no cap at all on how many items that could be.
-    # No live caller actually wants that through this endpoint any more
-    # (the UI moved to /items/light for browsing -- see OverlaysEditor.tsx's
-    # own comment on why); a default matching /items/light's own (100, same
-    # 1-500 bound) closes the unbounded path without changing behaviour for
-    # any caller that already passed an explicit limit.
-    limit: int = Query(default=100, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
-) -> dict:
-    if name not in ctx.config.libraries:
-        raise HTTPException(status_code=404, detail=f"unknown library {name!r}")
-    try:
-        # limit/offset page the expensive per-item work (TMDb/fanart/etc.) --
-        # see plan_builder.build_plan -- so opening a library with hundreds
-        # of titles doesn't block on building a plan for every one of them.
-        plan: WritePlan = ctx.get_plan(library=name, limit=limit, offset=offset)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=_jellyfin_502_detail(exc)) from exc
-    items = [_item_view(ip) for ip in plan.items]
-    # S9d4c Fase A step 3: single source of truth for "does this library get
-    # overlays" (profile wins over the deprecated list, auto-migration
-    # already applied at config-load time) -- same helper plan_builder uses.
-    lib_cfg = ctx.config.libraries[name]
-    overlay_elements = _profile_overlay_names(lib_cfg, ctx.config)
-    return {
-        "library": name,
-        "enabled": bool(getattr(lib_cfg, "enabled", False)),
-        "overlay_profile": getattr(lib_cfg, "overlay_profile", None),
-        "overlay_element_count": len(overlay_elements),
-        # S9d2-fix2 step 6a: flag media-app instances whose api_key names a
-        # secret that does not exist (invalid reference — re-save instance).
-        "media_apps": {
-            kind: [
-                {**inst.model_dump(),
-                 "api_key_valid": valid_api_key_ref(ctx.config, inst.api_key)}
-                for inst in getattr(ctx.config.media_apps, kind)
-            ]
-            for kind in ("sonarr", "radarr")
-        },
-        "items": items,
-        # Audit 2026-11-11 "C5": always an int now that `limit` always has
-        # a value -- the UI treats a present total_items as "there may be
-        # more pages" (it no longer sees this endpoint go unpaginated).
-        "total_items": plan.total_items,
-        "unmatched": [{"item_id": u.item_id, "name": u.name, "reason": u.reason}
-                      for u in plan.unmatched],
-        # S9d2-fix2 step 6b: provider errors that degraded to "no candidates".
-        "provider_warnings": [w.model_dump() for w in plan.provider_warnings],
-        "summary": {
-            "items": len(items),
-            "create": sum(i["diff"]["create"] for i in items),
-            "update": sum(i["diff"]["update"] for i in items),
-            "unchanged": sum(i["diff"]["unchanged"] for i in items),
-        },
-    }
-
-
 @router.get("/items/{item_id}/plan")
 def item_plan(item_id: str, library: Optional[str] = None,
               ctx: AppContext = Depends(get_ctx)) -> dict:
@@ -342,17 +236,14 @@ def item_plan(item_id: str, library: Optional[str] = None,
             raise HTTPException(status_code=404,
                                 detail=f"item {item_id} unmatched: {unmatched.reason}")
         # build_plan() returns an empty plan (no items, no unmatched entries)
-        # instead of raising for two cases: the item's resolved library is
-        # disabled (S9d4c step 2a), or its library couldn't be resolved at
-        # all (its path matched no configured library's Locations). Surface
-        # whichever one applies instead of a bare, unhelpful "not in plan"
-        # that gave no indication anything was configurable.
+        # when the item's library is disabled or couldn't be resolved (path
+        # matched no library's Locations); say which instead of "not in plan".
         config_warning = next((w for w in plan.provider_warnings if w.provider == "config"), None)
         if config_warning is not None:
             raise HTTPException(status_code=404, detail=f"item {item_id}: {config_warning.error}")
         raise HTTPException(status_code=404, detail=f"item {item_id} not in plan")
     entries, counts, status = _item_entries(item)
-    # S9d4b step 4: server is the truth source for skipped kinds.
+    # Server is the truth source for skipped kinds.
     skipped = sorted(ctx.overrides.skipped_kinds(item_id))
     return {
         "item_id": item.item_id, "item_name": item.item_name,
@@ -377,16 +268,13 @@ def item_image(item_id: str, kind: str = Query(default="poster"),
                ctx: AppContext = Depends(get_ctx)) -> Response:
     """One of an item's OWN current Jellyfin images, proxied through Finmeta.
 
-    SPEC_S14_UI.md phase P3 (decision D8): the modern UI's Library poster
-    grid needs an image per item far too cheaply for the TMDb-matching
-    candidates path (~7s/item cold) to be an option -- this is one plain
-    HTTP GET to Jellyfin, so the browser never sees the Jellyfin URL or API
-    key. 404 (no such image on this item) is a normal, expected outcome for
-    a library with incomplete artwork, not a server error.
+    One plain HTTP GET to Jellyfin for the Library poster grid (the candidates
+    path is ~7s/item cold), so the browser never sees the Jellyfin URL or API
+    key. 404 (no such image on this item) is a normal outcome for a library
+    with incomplete artwork, not a server error.
 
     ``max_width`` lets a caller ask Jellyfin to downscale (grid thumbnails
-    don't need the original file) -- omitted by default so a caller that
-    wants the real image doesn't have to know this exists.
+    don't need the original file).
     """
     image_type = _IMAGE_TYPE.get(kind)
     if image_type is None:
@@ -418,17 +306,11 @@ class BulkRunRequest(BaseModel):
 @router.post("/items/bulk-run", status_code=202)
 def bulk_run(body: BulkRunRequest, ctx: AppContext = Depends(get_ctx)) -> dict:
     """Plan or apply several items from one selection (Library page bulk
-    mode, SPEC_S14_UI.md S13d). One POST /api/runs per item would race every
-    item after the first into a 409 -- the single run slot only ever holds
-    one run. For `action="apply"` this reuses the EXACT mechanism
-    routes_scans.py's fix_findings already uses for the same problem: submit
-    each item, and if the slot is busy, `queue_webhook_item` -- the same
-    FIFO the webhook drains, one run at a time, in order. `action="plan"`
-    does NOT use that queue: the drain in run_service._worker always
-    re-submits a queued item as "apply", so queuing a plan would silently
-    turn it into an apply once the slot frees -- wrong action, not a cosmetic
-    detail. A busy plan is reported back as `queued: false` so the UI can
-    say "try again shortly" instead of lying about what will happen.
+    mode). The single run slot holds one run, so one POST /api/runs per item
+    would 409. `action="apply"` submits each item and, when the slot is busy,
+    `queue_webhook_item`s it (same FIFO as fix_findings). `action="plan"`
+    does NOT queue: the drain always re-submits as "apply", so a busy plan is
+    reported back as `queued: false` instead.
     """
     if body.action not in ("plan", "apply"):
         raise HTTPException(status_code=422, detail="action must be 'plan' or 'apply'")

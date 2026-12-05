@@ -3,14 +3,12 @@
 // server-side validation applies; persists immediately on toggle (no Save
 // step), same UX as the Overlays-tab pack Activate/Deactivate buttons.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getCollectionPresets, getConfig, putConfig, startRun, getJob,
+import { getCollectionPresets, getConfig, putConfig, startRun, pollJob, TERMINAL_STATUSES,
          type CollectionPresetInfo, type SeasonalHolidayInfo } from '../api';
 import type { JobResp } from '../types';
 import * as YAML from 'js-yaml';
 import CustomCollections from './CustomCollections';
 import { useServerInfo } from '../serverCaps';
-
-const TERMINAL = new Set(['ok', 'partial', 'error', 'refused']);
 
 export default function CollectionsPanel() {
   const server = useServerInfo().name;
@@ -36,32 +34,25 @@ export default function CollectionsPanel() {
   const [runAction, setRunAction] = useState<'plan' | 'apply' | 'collections' | null>(null);
   const [running, setRunning] = useState(false);
   const [runErr, setRunErr] = useState<string | null>(null);
-  const timer = useRef<number | null>(null);
+  const stopPoll = useRef<(() => void) | null>(null);
 
-  useEffect(() => () => { if (timer.current) window.clearInterval(timer.current); }, []);
+  useEffect(() => () => stopPoll.current?.(), []);
 
-  function pollJob(jobId: string) {
-    timer.current = window.setInterval(async () => {
-      try {
-        const j = await getJob(jobId);
-        setRunJob(j);
-        if (TERMINAL.has(j.status)) {
-          if (timer.current) window.clearInterval(timer.current);
-          setRunning(false);
-        }
-      } catch (e) {
-        setRunErr((e as Error).message);
-        if (timer.current) window.clearInterval(timer.current);
-        setRunning(false);
-      }
-    }, 1500);
+  function watchJob(jobId: string) {
+    stopPoll.current = pollJob(jobId, (j) => {
+      setRunJob(j);
+      if (TERMINAL_STATUSES.has(j.status)) setRunning(false);
+    }, (e) => {
+      setRunErr(e.message);
+      setRunning(false);
+    });
   }
 
   async function runAll(kind: 'plan' | 'apply' | 'collections') {
     setRunning(true); setRunErr(null); setRunAction(kind); setRunJob(null);
     try {
       const r = await startRun(kind); // no item/library -> full all-libraries scope
-      pollJob(r.job_id);
+      watchJob(r.job_id);
     } catch (e) {
       setRunErr((e as Error).message);
       setRunning(false);
@@ -144,7 +135,7 @@ export default function CollectionsPanel() {
         />
         {q || groups.length < 2 ? (
           <div className="collection-preset-list">
-            {sorted.filter((p) => p.label.toLowerCase().includes(q)).map((p) => <Row key={p.id} p={p} />)}
+            {sorted.filter((p) => p.label.toLowerCase().includes(q)).map((p) => row(p))}
           </div>
         ) : groups.map((g) => {
           const inGroup = sorted.filter((p) => (p.group ?? '') === g);
@@ -152,7 +143,7 @@ export default function CollectionsPanel() {
             <details key={g} className="collection-picker-group">
               <summary>{g} ({on(inGroup)} of {inGroup.length} on)</summary>
               <div className="collection-preset-list">
-                {inGroup.map((p) => <Row key={p.id} p={p} />)}
+                {inGroup.map((p) => row(p))}
               </div>
             </details>
           );
@@ -169,9 +160,9 @@ export default function CollectionsPanel() {
     );
   }
 
-  function Row({ p }: { p: CollectionPresetInfo }) {
+  function row(p: CollectionPresetInfo) {
     return (
-      <label className="collection-preset-row">
+      <label key={p.id} className="collection-preset-row">
         <input
           type="checkbox" disabled={busy} checked={active.includes(p.id)}
           onChange={() => void toggle(p.id)}
@@ -227,7 +218,7 @@ export default function CollectionsPanel() {
         only during its own window, removed automatically outside it and recreated next time.
       </p>
       <div className="collection-preset-list">
-        {seasonal.map((p) => <Row key={p.id} p={p} />)}
+        {seasonal.map((p) => row(p))}
       </div>
       {holidays.length > 0 && (
         <details className="collection-holidays">
@@ -259,12 +250,12 @@ export default function CollectionsPanel() {
       <h4>Charts</h4>
       <p className="field-hint muted">Always kept in sync.</p>
       <div className="collection-preset-list">
-        {charts.map((p) => <Row key={p.id} p={p} />)}
+        {charts.map((p) => row(p))}
       </div>
 
       <h4>Franchises</h4>
       <div className="collection-preset-list">
-        {franchises.map((p) => <Row key={p.id} p={p} />)}
+        {franchises.map((p) => row(p))}
       </div>
 
       <h4>TV status</h4>
@@ -272,7 +263,7 @@ export default function CollectionsPanel() {
         Built from the same Sonarr status as the TV status overlay. Each gets its own poster.
       </p>
       <div className="collection-preset-list">
-        {tvStatus.map((p) => <Row key={p.id} p={p} />)}
+        {tvStatus.map((p) => row(p))}
       </div>
 
       <h4>Awards</h4>
@@ -285,7 +276,7 @@ export default function CollectionsPanel() {
           Choose awards ({awards.filter((p) => active.includes(p.id)).length} of {awards.length} on)
         </summary>
         <div className="collection-preset-list">
-          {awards.map((p) => <Row key={p.id} p={p} />)}
+          {awards.map((p) => row(p))}
         </div>
       </details>
 
@@ -336,7 +327,7 @@ export default function CollectionsPanel() {
       {runJob && (
         <p className="field-hint muted">
           {runJob.status}
-          {TERMINAL.has(runJob.status) &&
+          {TERMINAL_STATUSES.has(runJob.status) &&
             ` — files written: ${runJob.files_written}, unchanged: ${runJob.files_unchanged}, api calls: ${runJob.api_calls}`}
         </p>
       )}

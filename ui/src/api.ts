@@ -1,7 +1,7 @@
 import type {
-  ActivityResp, AuthStatus, BundlesResp, CandidatesResp, FindingsResp, FixResp, HealthResp,
-  HelpResp, InspectResp, JobResp, LatestScanResp, LibItemsLightResp, LibItemsResp,
-  LibrariesResp, PlanResp, ProvidersResp, RestoreResp, RunResp, ScansResp, SecretsResp,
+  ActivityResp, AuthStatus, BundlesResp, CandidatesResp, FindingsResp, FixResp,
+  HelpResp, InspectResp, JobResp, LatestScanResp, LibItemsLightResp,
+  LibrariesResp, PlanResp, ProvidersResp, RestoreResp, RunResp, SecretsResp,
   ServiceTestResult, Candidate, SeasonView
 } from './types';
 
@@ -21,16 +21,8 @@ export class ApiError extends Error {
   }
 }
 
-// LegacyApp.tsx catches `e.isUnauthorized` at every one of its own call
-// sites to flip its local `unauthed` state back to true when a session
-// expires mid-use (not just on first load) -- ModernApp.tsx had no
-// equivalent for a long time, so an expired session there just 401ed
-// forever with no way back to the login screen (2026-11-09, operator-
-// reported: "fungerer ikke med noen av tingene" after a dev-server restart
-// invalidated the in-memory session store). Rather than repeat that
-// per-call-site pattern across every modern page, one global hook here:
-// ModernApp registers it once and flips its own `unauthed` state for ANY
-// 401 from ANY page, no matter which one happens to be mounted.
+// Any 401 from any page sends the user back to the login screen: ModernApp
+// registers this once and flips its own `unauthed` state.
 let unauthorizedHandler: (() => void) | null = null;
 export function onUnauthorized(handler: (() => void) | null): void {
   unauthorizedHandler = handler;
@@ -67,11 +59,6 @@ export const getItemsLight = (
   const qs = params.toString();
   return j<LibItemsLightResp>(`/api/libraries/${enc(lib)}/items/light${qs ? `?${qs}` : ''}`);
 };
-export const getItems = (lib: string, page?: { limit: number; offset: number }) =>
-  j<LibItemsResp>(
-    `/api/libraries/${enc(lib)}/items` +
-    (page ? `?limit=${page.limit}&offset=${page.offset}` : ''),
-  );
 export const getPlan = (id: string) => j<PlanResp>(`/api/items/${enc(id)}/plan`);
 export const getCandidates = (id: string) =>
   j<CandidatesResp>(`/api/items/${enc(id)}/candidates`);
@@ -130,6 +117,28 @@ export const startRun = (action: string, item?: string, library?: string) =>
 
 export const getJob = (id: string) => j<JobResp>(`/api/jobs/${enc(id)}`);
 
+export const TERMINAL_STATUSES = new Set(['ok', 'partial', 'error', 'refused']);
+
+/** Poll a job until it reaches a terminal status. The next poll starts only
+ *  after the previous one resolved. Returns a cancel function. */
+export function pollJob(
+  runId: string, onTick: (j: JobResp) => void, onError: (e: Error) => void, intervalMs = 1500,
+): () => void {
+  let cancelled = false;
+  let timer = 0;
+  const tick = () => {
+    getJob(runId)
+      .then((j) => {
+        if (cancelled) return;
+        onTick(j);
+        if (!TERMINAL_STATUSES.has(j.status)) timer = window.setTimeout(tick, intervalMs);
+      })
+      .catch((e) => { if (!cancelled) onError(e as Error); });
+  };
+  timer = window.setTimeout(tick, intervalMs);
+  return () => { cancelled = true; window.clearTimeout(timer); };
+}
+
 // S9d6 run-now: manual trigger for a library's poster rotation instead of
 // waiting for its cron schedule. Calls the same guarded job the cron path
 // calls, synchronously -- returns quickly (ranks + submits/queues a handful
@@ -172,8 +181,6 @@ export const startScan = (library?: string, tier = 1) =>
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'scan', library, tier }),
   });
-
-export const getScans = () => j<ScansResp>('/api/scans');
 
 // ---- S11a: Activity Center (SPEC_S11 §B) ----
 
@@ -346,8 +353,6 @@ export const clearIgnores = () =>
 export const deleteScan = (scanId: string) =>
   j<{ deleted: string }>(`/api/scans/${enc(scanId)}`, { method: 'DELETE' });
 
-export const getHealth = () => j<HealthResp>('/api/health');
-
 export interface ServiceStatusEntry {
   name: string; label: string; enabled: boolean;
   ok: boolean | null; latency_ms: number | null; error: string | null;
@@ -427,8 +432,6 @@ export const login = (username: string, password: string) =>
 
 export const logout = () =>
   j('/api/auth/logout', { method: 'POST' });
-
-export const getMe = () => j<{ username: string }>('/api/auth/me');
 
 export const updateAccount = (body: {
   current_password: string;
@@ -568,10 +571,8 @@ export const getHelp = () => j<HelpResp>('/api/help');
 // ---- S9c8: logo packs (trademark logos are downloaded on demand at the user's request from the Kometa project; never shipped with Finmeta itself or committed to git) ----
 
 export interface LogoPackDetail { name: string; installed: boolean; complete: boolean; have: number; total: number; missing: string[] }
-export interface LogoPacksListResp { packs: string[]; known: string[]; detail: LogoPackDetail[] }
 export interface InstallLogoPackResp { pack: string; downloaded: number; skipped: number; failed: number; errors: {file:string,error:string}[]; note?: string }
 
-export const listLogoPacks = () => j<LogoPacksListResp>('/api/assets/logo-packs');
 export const logoPackStatus = (name: string) =>
   j<LogoPackDetail>(`/api/assets/logo-packs/${enc(name)}/status`);
 export const installLogoPack = (name: string) =>
@@ -620,7 +621,6 @@ export interface OverlaysResp {
 }
 export const getOverlays = () => j<OverlaysResp>('/api/overlays');
 
-export interface OverlayPreviewReq { style: Record<string, unknown>; item_ids: string[] }
 export interface FormatRuleMatch { key: string; label: string }
 export interface OverlayPreviewEntry {
   item_id: string; image?: string; error?: string; samples?: string[];
@@ -638,7 +638,6 @@ export interface OverlayPreviewEntry {
   rating_sources?: Record<string, string>;
   format_rule_matches?: { resolution: FormatRuleMatch | null; dynamic_range: FormatRuleMatch | null; audio: FormatRuleMatch | null };
 }
-export interface OverlayPreviewResp { previews: OverlayPreviewEntry[] }
 export function previewOverlay(style: Record<string, unknown>, itemIds: string[], sampleData = false, profile?: string | null): Promise<{previews: OverlayPreviewEntry[]}> {
   // S9d4c: the preview can involve slow external fetches (TMDb etc.) and had
   // no timeout, so a hung upstream call left the UI stuck on "rendering…"

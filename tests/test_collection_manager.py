@@ -114,6 +114,17 @@ def test_custom_poster_rejects_non_images_and_non_collections(live):
     jf.upload_image.assert_not_called()
 
 
+def test_custom_poster_over_cap_is_refused_before_buffering(live, monkeypatch):
+    # Audit 2026-12-05 #6: the cap is enforced while streaming, not after reading it all.
+    import finmeta.api.routes_collections as rc
+    monkeypatch.setattr(rc, "MAX_POSTER_BYTES", 16)
+    c, jf, cfg = live
+    jf.get_item.return_value = Item(id=A, name="Zeta", type="BoxSet")
+    big = (PNG * 4 for _ in range(1))  # generator body: no Content-Length shortcut
+    assert c.put(f"/api/collections/{A}/poster", content=big).status_code == 413
+    jf.upload_image.assert_not_called()
+
+
 def test_custom_poster_refused_in_dry_run(tmp_path, monkeypatch):
     c, jf, cfg = _client(tmp_path, monkeypatch, dry_run=True)
     with c:

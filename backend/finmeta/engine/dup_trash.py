@@ -325,7 +325,9 @@ def execute(cmp: Dict[str, Any], remove_path: str, roots: Sequence[str], dry_run
 def restore(config_dir: Path, entry_id: str, radarr_clients: Dict[str, Any],
             log: Callable[[str], None] = lambda s: None) -> Dict[str, Any]:
     m = load(config_dir, entry_id)
-    if m["status"] != "trashed":
+    # "moving"/"failed": a move interrupted part-way; the per-file checks below
+    # handle files that never left their place.
+    if m["status"] not in ("trashed", "moving", "failed"):
         raise DupRefused(f"entry is {m['status']}, not in the trash")
     # Plan everything before moving anything. A kept copy moved into Radarr's
     # folder goes back first (it may hold the removed file's name); one that is

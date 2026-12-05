@@ -106,8 +106,7 @@ BUNDLED_PACKS_DIR = Path(__file__).resolve().parent.parent / "assets" / "bundled
 #: Real badges are small, tightly-cropped icons (jmxd's own convention: ~80-150px
 #: tall; Finmeta's bundled packs render at up to ~250px for headroom). A pack
 #: image taller than this is almost certainly a full poster canvas fed in by
-#: mistake -- see docs/HISTORY.md's 2026-10-27 "ichimoku... badges were actually
-#: poster-sized" entry, the real bug this threshold catches for future packs.
+#: mistake.
 _POSTER_LIKE_HEIGHT = 400
 
 
@@ -115,7 +114,7 @@ def seed_bundled_packs(config_dir: Path) -> List[str]:
     """Copy Finmeta's own bundled packs into ``<config_dir>/assets/packs/`` once.
 
     A marker file (``.bundled_seeded``) records that this has already run, so
-    an operator who deletes a seeded pack later (via ``DELETE /api/packs/{name}``)
+    a user who deletes a seeded pack later (via ``DELETE /api/packs/{name}``)
     keeps it deleted -- re-seeding on every restart would silently undo that.
     Only packs not already present on disk are copied (so a hand-edited
     ``finmeta_clean`` is never overwritten). Returns the names actually copied
@@ -151,9 +150,9 @@ _DEFS_CACHE: Dict[str, Tuple[float, tuple, List[Tuple[str, object]]]] = {}
 
 #: How long a cached entry is trusted without re-stat'ing the signature.
 #: Even the stat-only fingerprint is a directory listing plus one stat per
-#: pack, which on a network/FUSE-backed config dir (the operator's Unraid
-#: shfs mount: ~0.7 ms per listdir, measured 2026-10-22) dominates the cost
-#: when the overlay resolver asks thousands of times per run. Human-timescale
+#: pack, which on a network/FUSE-backed config dir (~0.7 ms per listdir)
+#: dominates the cost when the overlay resolver asks thousands of times per
+#: run. Human-timescale
 #: edits -- importing a pack, editing a pack.yml -- are picked up on the next
 #: call past this window, i.e. always by the next run.
 _SIG_TTL = 2.0
@@ -216,10 +215,8 @@ def _auto_pack_def(name: str, pack_dir: Path) -> Optional["PackDef"]:
     (no per-category subfolder) is auto-detected: each filename (minus
     ``.png``) is looked up directly against K9's own vocabulary to infer its
     category. No pack.yml to write, no subfolder to get the name of wrong --
-    just a correctly-named PNG dropped into one folder. Operator-requested
-    simplification (2026-11-01): writing pack.yml by hand, and matching its
-    category names to the right on-disk subfolder, was the actual blocker on
-    a real first attempt (see docs/BADGE_PACKS.md's "Quick start").
+    just a correctly-named PNG dropped into one folder (see
+    docs/BADGE_PACKS.md's "Quick start").
 
     Each resulting category lists K9's FULL key set (not just the files
     present), so ``load_packs()``'s existing missing-images reporting still
@@ -258,9 +255,8 @@ def _load_pack_defs(root: Path) -> List[Tuple[str, object]]:
     Cached on :data:`_DEFS_CACHE`. This is the YAML-parsing half of
     :func:`load_packs`, split out because the overlay hot path
     (``engine.image_pack_resolve``) needs only the parsed categories --
-    never ``missing_images`` -- and used to re-read and re-parse every
-    pack.yml once per overlay element per item (~1 ms each; ~5.5 s of pure
-    redundant I/O per 1000-item library, measured 2026-10-22).
+    never ``missing_images`` -- and must not re-parse every pack.yml per
+    overlay element per item.
     """
     key = str(root)
     now = time.monotonic()

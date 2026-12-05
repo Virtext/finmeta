@@ -15,7 +15,7 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 import httpx
 
 
-from .types import Item, Library, MediaStream, SystemInfo, Task
+from .types import Item, Library, SystemInfo, Task
 
 _AUTH_HEADER = (
     'MediaBrowser Client="Finmeta", Device="dev", '
@@ -364,13 +364,6 @@ class JellyfinClient:
             include_item_types=["Season", "Episode"], fields="Settings"))
 
     # -- scheduled tasks / scan --------------------------------------------
-    def get_media_streams(self, item_id: str) -> List[MediaStream]:
-        """Return the media streams (video/audio/subtitle tracks) for an item."""
-        d = self._request("GET", f"/Items/{item_id}/MediaSources") or []
-        if not d:
-            return []
-        return [MediaStream.from_dict(s) for s in (d[0].get("MediaStreams") or [])]
-
     def get_item_media_streams_raw(
         self, item_id: str,
     ) -> List[Dict[str, Any]]:
@@ -379,8 +372,7 @@ class JellyfinClient:
         Uses GET /Items?Ids=: with Fields=MediaSources,MediaStreams (the API key is
         accepted here; /Items/{id}/... without a user id can 400 on some servers). Raw
         dicts keep every field -- DisplayTitle, IsForced, ChannelLayout, ColorTransfer
-        and friends -- which K9 format-rule detection needs but the trimmed
-        :class:`MediaStream` type intentionally drops. Returns [] when absent."""
+        and friends -- which K9 format-rule detection needs. Returns [] when absent."""
         d = self._request("GET", "/Items", params=self._params(
             Ids=item_id, Fields="MediaSources,MediaStreams")) or {}
         items = d.get("Items") or []
@@ -492,6 +484,3 @@ class JellyfinClient:
                              ids: Sequence[str]) -> None:
         self._request("DELETE", f"/Playlists/{playlist_id}/Items",
                       params={"entryIds": _join(ids)})
-
-    def delete_playlist(self, playlist_id: str) -> None:
-        self._request("DELETE", f"/Items/{playlist_id}")

@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from _overlay_helpers import render_overlay_png
 from finmeta.engine import overlay_render
 from finmeta.engine.style_presets import ElementStyle
 
@@ -50,7 +51,7 @@ def test_offset_beyond_old_500_bound_is_accepted_and_moves_the_badge():
 
     def render(y):
         doc = {"elements": {"resolution": {"enabled": True, "position": "top_left", "y_offset": y}}}
-        return overlay_render.render_overlay_png(poster.getvalue(), doc, values={"resolution": "4K"})
+        return render_overlay_png(poster.getvalue(), doc, values={"resolution": "4K"})
 
     assert render(800) != render(500)
 
@@ -70,7 +71,7 @@ def test_render_reports_real_badge_layout_clamped_inside_and_not_overlapping():
            "elements": {k: {"enabled": True, "y_offset": 500} for k in keys}}
     vals = {f"rating_{k}": "8.1" for k in keys}
     layout: list = []
-    overlay_render.render_overlay_png(poster.getvalue(), doc, values=vals, layout=layout)
+    render_overlay_png(poster.getvalue(), doc, values=vals, layout=layout)
     assert sorted(entry["key"] for entry in layout) == sorted(keys)
     assert all({"x", "y", "w", "h"} <= set(entry) for entry in layout)
     # 2026-11-15 operator decision: +500 used to push these past the bottom
@@ -91,8 +92,8 @@ def test_render_without_layout_arg_is_unchanged():
     poster = io.BytesIO()
     Image.new("RGB", (1000, 1500), "black").save(poster, format="JPEG")
     doc = {"elements": {"resolution": {"enabled": True}}}
-    a = overlay_render.render_overlay_png(poster.getvalue(), doc, values={"resolution": "4K"})
-    b = overlay_render.render_overlay_png(poster.getvalue(), doc, values={"resolution": "4K"}, layout=[])
+    a = render_overlay_png(poster.getvalue(), doc, values={"resolution": "4K"})
+    b = render_overlay_png(poster.getvalue(), doc, values={"resolution": "4K"}, layout=[])
     assert a == b
 
 
@@ -121,7 +122,7 @@ def test_badge_positions_do_not_depend_on_which_other_badges_have_data():
 
     def where(vals):
         lay: list = []
-        overlay_render.render_overlay_png(poster.getvalue(), doc, values=vals, layout=lay)
+        render_overlay_png(poster.getvalue(), doc, values=vals, layout=lay)
         return {e["key"]: (e["x"], e["y"]) for e in lay}
 
     few = where({"rating_imdb": "8.1", "rating_tmdb": "7.0"})
@@ -137,7 +138,7 @@ def _layout(doc, vals, size=(1000, 1500)):
     poster = io.BytesIO()
     Image.new("RGB", size, "black").save(poster, format="JPEG")
     lay: list = []
-    overlay_render.render_overlay_png(poster.getvalue(), doc, values=vals, layout=lay)
+    render_overlay_png(poster.getvalue(), doc, values=vals, layout=lay)
     return {e["key"]: e for e in lay}
 
 

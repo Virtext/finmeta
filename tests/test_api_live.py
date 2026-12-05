@@ -107,7 +107,7 @@ def test_api_libraries(live_client):
 @pytest.mark.live
 def test_api_single_item_plan(live_client, live_context):
     """Build a plan for ONE item from the real server."""
-    from finmeta.jellyfin_client.bootstrap import BootstrapJellyfinClient
+    from jf_bootstrap_lib import BootstrapJellyfinClient
     creds = _creds()
     jf = BootstrapJellyfinClient(creds["url"], token=creds["api_key"])
     # Get one movie item
@@ -127,7 +127,7 @@ def test_api_single_item_plan(live_client, live_context):
 @pytest.mark.live
 def test_api_single_item_candidates(live_client, live_context):
     """List candidates for ONE item from the real server."""
-    from finmeta.jellyfin_client.bootstrap import BootstrapJellyfinClient
+    from jf_bootstrap_lib import BootstrapJellyfinClient
     creds = _creds()
     jf = BootstrapJellyfinClient(creds["url"], token=creds["api_key"])
     items = jf.get_items_by_type("Movie")[:1]

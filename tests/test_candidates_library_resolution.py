@@ -11,7 +11,7 @@ won't load at all" for any library that wasn't the one it happened to pick.
 """
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from typing import Dict, List
 from unittest.mock import patch
 
 from finmeta.api.routes_candidates import _artwork_kinds, _default_candidates_provider

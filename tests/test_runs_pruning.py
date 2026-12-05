@@ -158,3 +158,28 @@ class TestOverlayCacheIntegration:
         # No plan references "deadbeef" any more -> now reclaimable.
         assert prune_overlay_cache(config_dir) == 1
         assert not cache_file.is_file()
+
+
+def test_undo_of_pruned_run_keeps_the_content_check(tmp_path: Path):
+    # Audit 2026-12-05 #8: a run pruned past keep_runs fell back to
+    # "restore every backup", clobbering what a later run wrote since.
+    import hashlib
+
+    from finmeta.engine.runs import backup
+    config_dir = tmp_path / "config"
+    target = tmp_path / "media" / "poster.jpg"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"ORIGINAL")
+    rel = backup("run-1000-aaaaaa", target, config_dir=config_dir)
+    target.write_bytes(b"RUN-1")
+    record(Manifest(run_id="run-1000-aaaaaa", files=[RunFile(
+        path=str(target), status="overwrite", backup_relpath=rel,
+        content_sha256=hashlib.sha256(b"RUN-1").hexdigest())]), config_dir=config_dir)
+    record(Manifest(run_id="run-2000-bbbbbb"), config_dir=config_dir)
+    prune_runs_dir(config_dir, keep=1)
+    assert not (config_dir / "runs" / "run-1000-aaaaaa").exists()
+    target.write_bytes(b"LATER-WORK")
+
+    result = undo("run-1000-aaaaaa", config_dir=config_dir)
+    assert result.skipped == [str(target)]
+    assert target.read_bytes() == b"LATER-WORK"

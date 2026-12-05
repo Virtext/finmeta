@@ -11,7 +11,7 @@ import logging
 import threading
 import time
 from contextlib import nullcontext
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
@@ -52,7 +52,7 @@ from finmeta.engine.collection_presets import (
 from finmeta.engine.collection_poster import tmdb_poster_url
 from finmeta.jellyfin_client.client import JellyfinClient
 from finmeta.jellyfin_client.mappings import PathMapper
-from finmeta.jellyfin_client.types import Item, MediaStream
+from finmeta.jellyfin_client.types import Item
 from finmeta.sources.candidate import Candidate
 from finmeta.sources.tmdb import TmdbClient
 from finmeta.sources.wikidata_awards import award_winner_tmdb_ids
@@ -72,7 +72,7 @@ def _resolved_format_cats(format_rules: Optional[Dict[str, list]]) -> Dict[str, 
 
 
 def _item_format_counts(
-    streams: List[MediaStream], format_rules: Optional[Dict[str, list]],
+    streams: List[Dict[str, Any]], format_rules: Optional[Dict[str, list]],
     det: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, str]:
     """Per-category winning rule key for one item's media streams (K9).
@@ -111,17 +111,10 @@ def _aggregate_format_counts(files: List[FileWrite]) -> Dict[str, str]:
 def _content_sha256(source_ref: str, *, allowed_roots: Sequence = ()) -> str:
     """Compute the SHA-256 of the content a FileWrite will produce.
 
-    ``allowed_roots`` (audit 2026-11-11, "A1"/"B5"): a stored manual override
-    (see ``_apply_candidate_overrides`` below) folds an operator-picked
-    ``ref`` straight into ``resolved`` with no validation of its own, and
-    this function used to trust it completely -- a remote ref was fetched
-    from ANY host (no SSRF allowlist) and a local ref was read from ANY path
-    (no containment check). ``engine.candidate_ref`` is the single policy
-    now shared with ``api/proxy.py`` and ``api/overrides.py``. A ref outside
-    policy raises here, same as any other resolution failure -- every call
-    site already wraps this in ``except Exception: ...; continue`` and
-    skips the write, the correct outcome for an out-of-policy ref (never
-    produce a usable FileWrite for it, rather than silently hashing it).
+    ``allowed_roots`` (audit A1/B5): a stored manual override lands in
+    ``resolved`` unvalidated, so its ref is checked against
+    ``engine.candidate_ref`` here; an out-of-policy ref raises and every
+    caller skips the write.
     """
     if source_ref == "generated":
         # Should not be called for generated content; caller passes the hash directly
@@ -145,10 +138,8 @@ def _start_hashes(resolved: Dict[str, Candidate], skip: Set[str], locked: Set[st
     """Hash of each of an item's images, downloading side by side.
 
     A ``locked`` (and not overridden) remote image is not downloaded at all:
-    its URL never changes content, so the lock's hash is the answer. Besides
-    the traffic, that keeps a bad minute at the image CDN out of the plan --
-    it serves other, complete-looking bytes for the same URL now and then,
-    which had correct files rewritten on every run (2026-11-23).
+    its URL never changes content, so the lock's hash is the answer. That also
+    keeps the image CDN's occasional wrong bytes for a URL out of the plan.
     """
     out: Dict[str, "Future[str]"] = {}
     for kind, cand in resolved.items():
@@ -175,10 +166,8 @@ def _locked_bytes_ok(item_id: str, kind: str, data: bytes, lock_sha: str,
 
     The same wrong hash again ten minutes later means the lock itself was
     recorded from bytes the CDN no longer serves; then the bytes are fine.
-    With an overrides.db the sighting is kept there (an in-memory one was
-    lost on every container restart, so the first run after one skipped the
-    overlay on every stale lock -- 481 of 489 series, seen 2026-11-27) and
-    the lock is healed to the new hash so it stops coming back.
+    The sighting lives in overrides.db (so it survives restarts) and the lock
+    is healed to the new hash so it stops coming back.
     """
     sha = hashlib.sha256(data).hexdigest()
     db = Path(config_dir) / "overrides.db" if config_dir is not None else None
@@ -233,17 +222,43 @@ def _fetch_item_streams(
     ChannelLayout, ColorTransfer). A series has no streams of its own, so its
     first episode stands in for the whole show.
     """
-    target_id = item.id
-    if media_type == "tvshow":
-        first_ep = jf.get_items_page(
-            parent_id=item.id, recursive=True,
-            include_item_types=["Episode"],
-            sort_by=["ParentIndexNumber", "IndexNumber"],
-            sort_order="Ascending", limit=1,
-        ).items
-        if first_ep:
-            target_id = first_ep[0].id
+    target_id = (_first_episode_id(jf, item.id) if media_type == "tvshow" else None) or item.id
     return list(jf.get_item_media_streams_raw(target_id))
+
+
+def _first_episode_id(jf: JellyfinClient, series_id: str) -> Optional[str]:
+    """A series has no streams of its own; its first episode stands in for it."""
+    first_ep = jf.get_items_page(
+        parent_id=series_id, recursive=True, include_item_types=["Episode"],
+        sort_by=["ParentIndexNumber", "IndexNumber"], sort_order="Ascending", limit=1,
+    ).items
+    return first_ep[0].id if first_ep else None
+
+
+def rating_values_from(computed_values: Dict[str, Any]) -> Dict[str, str]:
+    """``compute_ratings()["values"]`` as the renderer's ``rating_<key>`` strings."""
+    return {f"rating_{k}": format_rating_value(k, v)
+            for k, v in computed_values.items() if v is not None}
+
+
+def overlay_inputs(
+    streams: List[Dict[str, Any]], format_rules: Optional[Dict[str, list]], *,
+    vote: Optional[float], status_label: Optional[str], network: Optional[str],
+    trending_rank: Optional[int] = None, rating_values: Optional[Dict[str, str]] = None,
+    item_path: Optional[str] = None,
+) -> tuple:
+    """``(values, k9m, filename, det)`` for the renderer -- shared by apply and
+    the editor preview so the two can't drift apart."""
+    values = dict(overlay_values(streams, vote, categories_rules=format_rules,
+                                 status_label=status_label, trending_rank=trending_rank,
+                                 network=network))
+    values.update(rating_values or {})
+    det = detect_all(streams_to_dicts(streams), _resolved_format_cats(format_rules))
+    k9m = {"resolution": det.get("resolution"), "hdr": det.get("dynamic_range"), "audio": det.get("audio")}
+    # filename_regex pack categories match the media FILE's name (scene tags
+    # like "DV"/"TrueHD.7.1.Atmos"), never the clean display title.
+    filename = Path(item_path).stem if item_path else ""
+    return values, k9m, filename, det
 
 
 def _overlay_poster(
@@ -268,23 +283,13 @@ def _overlay_poster(
     saved one, else the candidate) so re-runs never stack badges (O7) -- see
     ``overlay_file_write``'s docstring.
 
-    Rendering goes through ``engine.overlay_render.render_overlay_jpeg`` --
-    the SAME per-element layout engine the editor preview uses, driven by
-    ``style_doc`` (see ``_apply_style_doc``) -- instead of this module
-    resolving badges/pack images by hand into the older, coarser
-    ``engine.overlay`` renderer. A real apply's poster now gets the exact
-    per-element offset/radius/colour the preview showed, not just its
-    text/logo content (previously the apply pipeline only understood one
-    shared margin/radius/position for the whole badge stack).
+    Rendering uses ``engine.overlay_render.render_overlay_jpeg``, the same
+    per-element layout engine as the editor preview, driven by ``style_doc``,
+    so apply matches the preview exactly.
 
-    ``rating_values`` (2026-10-25, closes the "Badge-visibility gap"): the
-    caller's already-computed K10 chain (``compute_ratings``), pre-formatted
-    as ``{"rating_imdb": "8.3", "rating_rt_critic": "92%", ...}`` -- the same
-    convention ``api.routes_settings``'s preview endpoint has always used.
-    Merged into ``values`` below so the imdb/rt_critic/rt_audience/
-    metacritic/tmdb/letterboxd/trakt elements -- previously rendered only in
-    this tab's own live preview, never in a real apply -- get real data here
-    too. ``None`` (the default) renders exactly as before: no rating badges.
+    ``rating_values``: the caller's K10 chain, pre-formatted as
+    ``{"rating_imdb": "8.3", "rating_rt_critic": "92%", ...}`` (same convention
+    as the preview endpoint). ``None`` renders no rating badges.
     """
     try:
         if streams is None:
@@ -295,24 +300,13 @@ def _overlay_poster(
     vote = (details or {}).get("vote_average")
     networks = (details or {}).get("networks") or [] if media_type == "tvshow" else []
     network_name = networks[0].get("name") if networks else None
-    values = dict(overlay_values(streams, vote, categories_rules=format_rules, status_label=status_label,
-                            trending_rank=trending_rank, network=network_name))
-    if rating_values:
-        values.update(rating_values)
-    det = detect_all(streams_to_dicts(streams), _resolved_format_cats(format_rules))
-    k9m = {"resolution": det.get("resolution"), "hdr": det.get("dynamic_range"), "audio": det.get("audio")}
+    values, k9m, filename, det = overlay_inputs(
+        streams, format_rules, vote=vote, status_label=status_label, network=network_name,
+        trending_rank=trending_rank, rating_values=rating_values, item_path=getattr(item, "path", None))
     item_fc = _item_format_counts(streams, format_rules, det=det)
     fw_target: Any = target
     from finmeta.engine.overlay_render import render_overlay_jpeg
     logo_packs = [p for p in (logo_packs or []) if p and p != "none"]
-    # filename_regex pack categories (edition/video_codec/audio_codec/...) match
-    # against the actual media FILE's name (scene-release tags like "DV"/"HDR10"/
-    # "TrueHD.7.1.Atmos") -- item.name is Jellyfin's clean display title (e.g. "The
-    # Matrix") and never contains those, so every such badge silently never matched
-    # (found 2026-10-27: jmxd-media-info pack showed only its format_rule-based
-    # resolution badge, nothing filename-based, in both preview and a real apply).
-    _item_path = getattr(item, "path", None)
-    filename = Path(_item_path).stem if _item_path else ""
 
     render_inputs = {"style_doc": style_doc, "values": values, "k9m": k9m,
                      "packs_profile": packs_profile, "logo_packs": logo_packs,
@@ -397,7 +391,7 @@ def _already_rendered(target: Path, ref: str, lock_sha: str, mark: bytes,
 
     Same render inputs and same clean base give the same image, so the plan
     reuses the file (status unchanged) instead of fetching the base and drawing
-    it again (operator request 2026-12-04)."""
+    it again."""
     from finmeta.engine.overlay import overlay_mark, read_overlay_cache, _write_overlay_cache
     if overlay_mark(Path(target)) != mark:
         return None
@@ -413,7 +407,9 @@ def _already_rendered(target: Path, ref: str, lock_sha: str, mark: bytes,
 
 
 # -- ratings ----------------------------------------------------------------
-# Canonical scale for each rating field (see _compute_ratings docstring).
+# Canonical scale per rating field, whatever the provider: imdb/tmdb/trakt 0-10,
+# rt_critic/rt_audience/metacritic 0-100, letterboxd 0-5. compute_ratings normalises
+# provider values to it, then walks cfg.sources.field_sources in order (first value wins).
 _RATING_SCALE: Dict[str, int] = {
     "imdb": 10, "tmdb": 10, "trakt": 10,
     "rt_critic": 100, "rt_audience": 100, "metacritic": 100,
@@ -457,32 +453,6 @@ def _to_scale(value: Any, key: str) -> Optional[float]:
     return round(f, 1)
 
 
-
-def _compute_ratings(
-    item: "Item",
-    details: Optional[Dict[str, Any]],
-    sources: Dict[str, object],
-    cfg: Config,
-) -> Dict[str, Optional[float]]:
-    """Compute the ratings dict for an item using field_sources precedence.
-
-    Every rating field has ONE canonical scale regardless of provider:
-
-      * ``imdb``, ``tmdb``, ``trakt``            -> 0-10
-      * ``rt_critic``, ``rt_audience``, ``metacritic`` -> 0-100
-      * ``letterboxd``                           -> 0-5
-
-    Providers are normalised to that scale before precedence is applied. For
-    each field in ``cfg.sources.field_sources`` the provider list is walked in
-    order; disabled/unconfigured providers (absent from ``sources``) and
-    providers that cannot supply the field are skipped, and the first non-None
-    value wins. The TMDb rating (``tmdb``) comes from the details when present.
-
-    .. deprecated:: Use :func:`compute_ratings` which also records the source.
-    """
-    return compute_ratings(item, details, sources, cfg)["values"]
-
-
 def compute_ratings(
     item: "Item",
     details: Optional[Dict[str, Any]],
@@ -491,7 +461,7 @@ def compute_ratings(
 ) -> Dict[str, Dict[str, Optional[float]]]:
     """Compute per-field rating values AND their supplying source (K10).
 
-    Same S9b2 field_sources chain as before; the result records which enabled
+    Walks the field_sources chain; the result records which enabled
     source supplied each value so the UI/report can show it::
 
         {"values": {"imdb": 8.5, ...}, "sources": {"imdb": "mdblist", ...}}
@@ -503,17 +473,9 @@ def compute_ratings(
     provider_ids = getattr(item, "provider_ids", None) or {}
     imdb_id = provider_ids.get("Imdb")
 
-    # 2026-10-23: memoize per (provider, this call) -- field_sources lists
-    # most providers first for several fields (e.g. mdblist for 6 of 7), and
-    # one get_ratings() call already returns every field a provider has. The
-    # provider's OWN cache (SqliteCache) only helps for a response worth
-    # caching (a real 200) -- a title with no match there deliberately
-    # ISN'T cached (so a transient failure can retry), which without this
-    # memo meant every field re-tried the live call, each serialized behind
-    # the client's own 1s rate-limit throttle. Found while the operator
-    # reported overlay-preview rendering was "extremely slow": ~6s/item for
-    # exactly this reason (confirmed: 6+ redundant mdblist calls, no cache
-    # hit, ~1s throttle each).
+    # Memoize per provider for this call: one get_ratings() returns every
+    # field, and a no-match isn't cached by the provider, so without this each
+    # field re-tries the live call behind the client's 1s throttle.
     _call_memo: Dict[str, Optional[Dict[str, Any]]] = {}
 
     def _call(name: str) -> Optional[Dict[str, Any]]:
@@ -636,11 +598,8 @@ def _build_movie_plan(
         )
 
     fields = lib.metadata.fields or DEFAULT_MOVIE_FIELDS
-    # Audit 2026-11-11 "A1"/"B5": the policy a candidate ref -- including a
-    # stored manual override, folded in below by
-    # _apply_candidate_overrides -- must stay inside. Computed once per
-    # item rather than per-kind; see candidate_ref.default_allowed_roots
-    # (handles config_dir=None on its own).
+    # Audit A1/B5: the policy a candidate ref (including a stored manual
+    # override) must stay inside; see candidate_ref.default_allowed_roots.
     allowed_roots = candidate_ref.default_allowed_roots(cfg, config_dir)
 
     # TMDb details (needed for the NFO and for the "rating" overlay badge).
@@ -653,15 +612,10 @@ def _build_movie_plan(
         except Exception as exc:
             logger.warning("TMDb details failed for %s: %s", item.name, exc)
 
-    # K10 rating chain, computed here (not just after the artwork loop below)
-    # so the per-provider values can feed the overlay renderer's rating
-    # badges (imdb/rt_critic/rt_audience/metacritic/tmdb/letterboxd/trakt) --
-    # see rating_values below and _overlay_poster's new parameter.
+    # K10 rating chain, computed before the artwork loop so the values can
+    # feed the overlay renderer's rating badges (see rating_values below).
     computed = compute_ratings(item, details, sources, cfg)
-    rating_values = {
-        f"rating_{k}": format_rating_value(k, v)
-        for k, v in computed["values"].items() if v is not None
-    }
+    rating_values = rating_values_from(computed["values"])
 
     # NFO
     if write_nfo and details is not None:
@@ -686,11 +640,11 @@ def _build_movie_plan(
     if lib.theme_song:
         artwork_kinds.append("theme_song")
 
-    # S9d4a: gather all ranked candidates, then pick per the selection preset.
+    # Gather all ranked candidates, then pick per the selection preset.
     sel = _effective_selection(cfg, lib)
-    # S9g2/K7b: top-10 rank on a trending list with rank_overlay on, if any.
+    # K7b: top-10 rank on a trending list with rank_overlay on, if any.
     trending_rank = (trending_index or {}).get(match.tmdb_id)
-    # S9d5: locked image kinds skip source resolution entirely (no new
+    # Locked image kinds skip source resolution entirely (no new
     # TMDb/fanart queries) -- the locked ref is used as-is.
     locked = _locked_candidates(item.id, artwork_kinds, config_dir)
     kinds_to_resolve = [k for k in artwork_kinds if k not in locked]
@@ -793,7 +747,7 @@ def _build_tvshow_plan(
         )
 
     fields = lib.metadata.fields or DEFAULT_TV_FIELDS
-    # Audit 2026-11-11 "A1"/"B5": see the identical line in _build_movie_plan.
+    # Audit A1/B5: see the identical line in _build_movie_plan.
     allowed_roots = candidate_ref.default_allowed_roots(cfg, config_dir)
 
     # TMDb details (needed for the NFO, the "rating" overlay badge, and the
@@ -807,14 +761,10 @@ def _build_tvshow_plan(
         except Exception as exc:
             logger.warning("TMDb tv_details failed for %s: %s", item.name, exc)
 
-    # K10 rating chain, computed here (see the movie builder's identical
-    # comment) so imdb/rt_critic/rt_audience/metacritic/tmdb/letterboxd/trakt
-    # overlay badges get real values on a real apply, not just in preview.
+    # K10 rating chain, computed here so the overlay rating badges get real
+    # values on apply (see the movie builder).
     computed = compute_ratings(item, details, sources, cfg)
-    rating_values = {
-        f"rating_{k}": format_rating_value(k, v)
-        for k, v in computed["values"].items() if v is not None
-    }
+    rating_values = rating_values_from(computed["values"])
 
     # NFO
     if write_nfo and details is not None:
@@ -830,7 +780,7 @@ def _build_tvshow_plan(
         except Exception as exc:
             logger.warning("tvshow NFO failed for %s: %s", item.name, exc)
 
-    # S9g1/K7a: TV show status from Sonarr (used by the "status" overlay
+    # K7a: TV show status from Sonarr (used by the "status" overlay
     # element below and by status-based collections in _build_api_actions).
     tv_status_obj = _tv_status_for_item(
         item, sonarr_index, config_dir, recent_days=cfg.status_overlay.recent_days,
@@ -1001,7 +951,7 @@ def _tv_status_for_item(
     item: Item, sonarr_index: Optional[Dict[str, Any]], config_dir: Optional[Path],
     *, recent_days: int = 14, date_style: str = "relative",
 ) -> Optional[TvStatus]:
-    """S9g1/K7a: compute this show's TvStatus, or None (no match / no Sonarr
+    """K7a: compute this show's TvStatus, or None (no match / no Sonarr
     configured / any failure). Best-effort -- status is a nice-to-have
     overlay element, never worth failing a plan build over."""
     if not sonarr_index:
@@ -1038,16 +988,13 @@ def _close_sonarr_clients(index: Dict[str, Any]) -> None:
 
 def build_sonarr_index(cfg: Config, secrets, *, max_age: float = 0.0,
                        need: Optional[str] = None) -> Dict[str, Any]:
-    """S9g1: one {tvdbId (str): (SonarrClient, series_row)} index across every
-    enabled Sonarr instance with a resolvable API key -- built ONCE per plan
-    build (not per item) since GET /api/v3/series returns everything in one
-    call. ``secrets`` is anything with a ``.get(name) -> Optional[str]``
-    (``AppContext.secrets``); ``None`` (CLI/tests without one) -> no Sonarr
-    lookups, status overlays/collections silently produce nothing (same
-    degrade-gracefully pattern as every other optional provider here).
+    """One {tvdbId (str): (SonarrClient, series_row)} index across every
+    enabled Sonarr instance with a resolvable API key, built once per plan
+    build since GET /api/v3/series returns everything in one call.
+    ``secrets`` is anything with ``.get(name) -> Optional[str]``; ``None``
+    means no Sonarr lookups (status overlays/collections produce nothing).
 
-    The caller is responsible for closing every client in the returned index
-    once the build is done (see ``build_plan``).
+    The caller closes every client in the returned index (see ``build_plan``).
 
     ``max_age`` (seconds) lets an interactive caller (one opened title, the
     overlay preview) reuse a recent series list: that call takes 2-4 s on a
@@ -1101,19 +1048,16 @@ def warm_sonarr(cfg: Config, secrets) -> None:
 
 
 def build_trending_data(cfg: Config, secrets):
-    """S9g2/K7b: fetch every configured MDBList trending list ONCE per plan
-    build. Returns ``(rank_by_tmdb_id, fetched)`` where ``rank_by_tmdb_id``
-    merges every list with ``rank_overlay`` on (first list in config order
-    wins a given tmdb_id, used by the ``trending_rank`` overlay element) and
-    ``fetched`` is ``[(TrendingListConfig, [MdblistListItem])]`` for every
-    list (used afterward by ``_build_api_actions`` to build collections,
-    once the matching tmdb_ids of plan_items are known).
+    """K7b: fetch every configured MDBList trending list once per plan build.
 
-    Best-effort per list: a fetch failure is logged and that list
-    contributes nothing, it never fails the whole plan build. ``secrets`` is
-    the same duck-typed ``.get(name) -> Optional[str]`` object
-    ``build_sonarr_index`` takes; ``None`` or no saved key -> both return
-    values are empty.
+    Returns ``(rank_by_tmdb_id, fetched)``: ``rank_by_tmdb_id`` merges every
+    list with ``rank_overlay`` on (first list in config order wins a tmdb_id;
+    feeds the ``trending_rank`` element); ``fetched`` is
+    ``[(TrendingListConfig, [MdblistListItem])]`` for ``_build_api_actions``.
+
+    Best-effort per list: a failed fetch is logged and contributes nothing.
+    ``secrets`` as in ``build_sonarr_index``; ``None`` or no saved key ->
+    both values are empty.
     """
     rank_by_tmdb: Dict[int, int] = {}
     fetched: List[Any] = []
@@ -1142,12 +1086,10 @@ def build_trending_data(cfg: Config, secrets):
 
 
 def fetch_seasonal_mdblist_items(cfg: Config, secrets) -> List[Any]:
-    """S9f2: fetch the one hardcoded MDBList URL the Christmas holiday in
-    SEASONAL_CALENDAR uses, via the same mechanism/prerequisites as
-    build_trending_data above (MDBList enabled + a saved key). Skips the
-    fetch entirely outside Christmas's own window and whenever the
-    Adaptive Seasonal Collections preset isn't active, so this never does
-    network work 11 months of the year.
+    """Fetch the MDBList URL the Christmas holiday in SEASONAL_CALENDAR uses
+    (same prerequisites as build_trending_data). Skipped outside Christmas's
+    window and when Adaptive Seasonal Collections is off, so no network work
+    the rest of the year.
     """
     from finmeta.engine.collection_presets import SEASONAL_CALENDAR, is_holiday_active_now
 
@@ -1170,7 +1112,7 @@ def fetch_seasonal_mdblist_items(cfg: Config, secrets) -> List[Any]:
 
 
 def _effective_selection(cfg: Config, lib_cfg):
-    """S9d4a: global artwork_selection + per-library override."""
+    """Global artwork_selection + per-library override."""
     return effective_selection(
         cfg.artwork_selection.model_dump(),
         (lib_cfg.artwork_selection.model_dump()
@@ -1199,7 +1141,7 @@ def _select_artwork(sources, precedence, media_type, tmdb_id, kinds, *,
                     language=None, lang_fallback=None, warnings=None,
                     item_id: str = "", sel: Optional[dict] = None,
                     config_dir=None, why: Optional[Dict[str, dict]] = None) -> Dict[str, Any]:
-    """S9d4a: gather all ranked candidates per kind and pick one via the
+    """Gather all ranked candidates per kind and pick one via the
     configured preset (best_rated default; random_top_n deterministic).
     ``why`` (2.4) receives, per kind, the preset and the winner's rank."""
     from finmeta.api.overrides import OverrideStore  # noqa: F401  (counter may be absent)
@@ -1238,15 +1180,11 @@ def _why(cand: Any, reason: Optional[dict]) -> Dict[str, Any]:
 
 
 def _overlay_skipped(item_id: str, config_dir=None) -> bool:
-    """S9d4c Fase A step 4: has the operator skipped the 'overlay' kind for
-    this item (per-element overlay toggle, via the existing skip-kinds API)?
+    """Has the user skipped the 'overlay' kind for this item (skip-kinds API)?
 
-    Same best-effort read of overrides.db as ``_reshuffle_counts`` -- False
-    (not skipped) on any failure or missing store (CLI/tests without a
-    config dir). Checked at BUILD time (not as a post-filter like other skip
-    kinds): unlike e.g. "poster", "overlay" has no FileWrite of its own to
-    drop -- it is baked into the poster's bytes, so skipping it means
-    building a plain (non-overlaid) poster instead.
+    False on any failure or missing store. Checked at build time, not as a
+    post-filter like other skip kinds: the overlay is baked into the poster's
+    bytes, so skipping it means building a plain poster instead.
     """
     try:
         if config_dir is None:
@@ -1263,21 +1201,12 @@ def _overlay_skipped(item_id: str, config_dir=None) -> bool:
 
 def _apply_candidate_overrides(resolved: Dict[str, Any], item_id: str,
                                kinds: List[str], config_dir=None) -> set:
-    """Fold any stored manual candidate override (S9d2) into ``resolved`` BEFORE
-    files are built, so a kind the operator manually picked goes through the
-    SAME downstream path as an auto-selected candidate -- crucially, so an
-    overridden poster still gets the overlay compositor applied to it.
-    Returns the set of kinds that were overridden (callers mark the
-    resulting FileWrite's ``meta["overridden"]`` with this so
-    ``api.overrides.apply_overrides`` knows not to re-touch it).
-
-    Bug this fixes (S9d4c, found while verifying Fase A step 6 end to end):
-    previously an override only got folded in AFTERWARDS by
-    ``api.overrides.apply_overrides``, which unconditionally re-hashes the
-    override's ref as a PLAIN file and overwrites the FileWrite -- silently
-    discarding any overlay badges ``_overlay_poster`` had already composited
-    for that item. Best-effort: any failure/missing store leaves
-    ``resolved`` untouched (same safety pattern as ``_reshuffle_counts``).
+    """Fold any stored manual candidate override into ``resolved`` BEFORE
+    files are built, so an overridden poster still goes through the overlay
+    compositor like an auto-selected one. Returns the set of overridden kinds
+    (callers mark ``meta["overridden"]`` so ``api.overrides.apply_overrides``
+    leaves those FileWrites alone). Best-effort: any failure leaves
+    ``resolved`` untouched.
     """
     overridden: set = set()
     try:
@@ -1311,17 +1240,14 @@ def _apply_candidate_overrides(resolved: Dict[str, Any], item_id: str,
 
 
 def _locked_candidates(item_id: str, kinds: List[str], config_dir=None) -> Dict[str, Candidate]:
-    """S9d5: pre-resolved candidates for kinds already locked (first
-    successful apply locks whatever was picked -- ``OverrideStore.set_lock``,
-    called from ``engine.executor``).
+    """Pre-resolved candidates for kinds already locked (the first successful
+    apply locks what was picked -- ``OverrideStore.set_lock``).
 
-    Callers pass the RETURN VALUE's keys into ``_select_artwork`` as kinds to
-    SKIP -- that is the actual "no new downloads" guarantee for a locked
-    item+kind: its TMDb/fanart candidate list is never queried again, ever,
-    only a manual override (which still wins -- folded in afterwards by
-    ``_apply_candidate_overrides``) or an explicit "re-pick" (which clears
-    the lock) changes it. Best-effort: any failure/missing store returns {}
-    (same safety pattern as ``_reshuffle_counts``/``_apply_candidate_overrides``).
+    Callers pass the result's keys to ``_select_artwork`` as kinds to SKIP:
+    that is the "no new downloads" guarantee for a locked item+kind. Only a
+    manual override (folded in later by ``_apply_candidate_overrides``) or an
+    explicit re-pick (clears the lock) changes it. Best-effort: returns {} on
+    any failure/missing store.
     """
     out: Dict[str, Candidate] = {}
     try:
@@ -1379,7 +1305,7 @@ def _lock_sha256(item_id: str, kind: str, config_dir=None) -> Optional[str]:
 
 
 def _reshuffle_counts(item_id: str, config_dir=None) -> Dict[str, int]:
-    """S9d4a step 2: per-kind reshuffle counters from overrides.db (best effort).
+    """Per-kind reshuffle counters from overrides.db (best effort).
 
     Reads the same overrides.db the API uses; returns {} when it is absent
     (e.g. CLI use or tests without a config dir), which keeps selection
@@ -1411,23 +1337,11 @@ def _resolve_item_library(item: Item, jf: JellyfinClient, cfg: Config):
     set but matches no configured library's locations (the caller must
     treat that as "couldn't resolve", never substitute an unrelated
     library). Falls back to the first configured library only when the item
-    has no path at all (keeps old behavior for items whose path is not
-    resolvable, e.g. some test/mocked items).
+    has no path at all (e.g. some test/mocked items).
 
-    Fixed 2026-10-20: this used to walk item.parent_id -> grandparents and
-    compare each ancestor id against ``/Library/VirtualFolders``' own
-    ItemId. That silently never matched for TV shows on this install:
-    a Series' parent_id pointed at a "<Name> Folder" item whose id never
-    equalled the VirtualFolders entry for that library (a real Jellyfin
-    quirk -- the item tree can insert an extra, differently-ID'd folder
-    node above a library's top-level items). Every TV item therefore fell
-    through to "the first configured library" (Movies, alphabetically/
-    declaration-order first in config.yml) and silently got the Movies
-    overlay profile/elements instead of the Shows one -- confirmed live:
-    an applied TV poster had Movies-auto's badges (resolution/hdr/audio/
-    rating) and no TV-status badge, even though Shows-auto's elements
-    list correctly included "status". Path-prefix matching is both
-    correct and cheaper (one get_libraries() call, no per-ancestor walk).
+    Path prefixes, not the parent_id chain: Jellyfin can insert an extra,
+    differently-ID'd folder node above a library's items, so ancestor ids
+    never match the VirtualFolders ItemId for some TV libraries.
     """
     if item.path:
         best_name: Optional[str] = None
@@ -1444,17 +1358,9 @@ def _resolve_item_library(item: Item, jf: JellyfinClient, cfg: Config):
                         best_name, best_cfg, best_len = lib.name, lc, len(loc_norm)
         if best_cfg is not None:
             return best_name, best_cfg
-        # A real path that matches NO configured library's Locations is a
-        # sign something is structurally wrong -- the item genuinely doesn't
-        # belong to any configured library, or Jellyfin reports a different
-        # path for the item than for that library's own Locations (a real
-        # quirk with symlinked/multi-mount libraries). Never silently borrow
-        # an unrelated configured library's settings for it: reported live
-        # as an item from one (real, successfully browsed) library landing
-        # on a completely different, disabled library and 404ing with a
-        # misleading "library disabled: <unrelated name>". The caller
-        # (build_plan) must treat None, None as "couldn't resolve", not fall
-        # through to its own generic non-None-default fallback.
+        # A real path matching no library's Locations (e.g. symlinked or
+        # multi-mount libraries): never borrow an unrelated library's settings;
+        # the caller treats (None, None) as "couldn't resolve".
         return None, None
     if cfg.libraries:
         fallback_name = list(cfg.libraries)[0]
@@ -1494,28 +1400,18 @@ def _profile_style(lib_cfg, cfg: Config):
         return base
     from pydantic import TypeAdapter
     try:
-        # S9d4c: the Overlays-tab editor saves the richer OverlayStyleDoc
-        # shape (engine/style_presets.py: base_position/elements/
-        # ribbon_text) for per-element layout; the simpler engine.overlay
-        # style this helper returns only has position/margin/font_size/bg/
-        # fg/radius. Translate the fields that map 1:1 and drop the rest
-        # instead of failing validation and silently discarding the WHOLE
-        # style (margin/font/colors included) -- found as part of the S9d4c
-        # Fase A step 6 overlay-rendering investigation. Only used for
-        # routes_settings.py's coarse style-doc fallback now; the real
-        # apply renderer uses ``_apply_style_doc`` below instead, which
-        # keeps per-element overrides intact.
+        # The Overlays editor saves the richer OverlayStyleDoc shape; this
+        # coarse engine.overlay style only knows position/margin/font_size/bg/
+        # fg/radius. Translate what maps 1:1 and drop the rest rather than fail
+        # validation and lose the whole style. The real apply renderer uses
+        # ``_apply_style_doc`` instead, which keeps per-element overrides.
         raw = dict(prof.get("style") or {})
         if "base_position" in raw and "position" not in raw:
             raw["position"] = raw.pop("base_position")
         raw.pop("elements", None)
         raw.pop("ribbon_text", None)
-        # Operator-reported (2026-11-01): status_colors is also an
-        # OverlayStyleDoc-only field (missing from this same drop list), so
-        # ANY profile whose saved style carries it -- even `{}`, which the
-        # editor always saves -- failed this TypeAdapter validation on every
-        # single preview request and silently fell back to the global style,
-        # discarding the profile's own position/margin/font/bg/fg/radius.
+        # status_colors is OverlayStyleDoc-only too (the editor always saves
+        # it, even as {}); left in, validation fails and the profile's style is lost.
         raw.pop("status_colors", None)
         merged = dict(base.model_dump())
         merged.update(raw)
@@ -1528,7 +1424,7 @@ def _profile_style(lib_cfg, cfg: Config):
 def _profile_style_doc(lib_cfg, cfg: Config) -> dict:
     """Full per-element style document (OverlayStyleDoc shape) for a library's
     profile: the global ``overlays.style`` fields translated into doc keys
-    (``position`` -> ``base_position``, S9g1/K7a's ``status_colors`` included),
+    (``position`` -> ``base_position``, ``status_colors`` included),
     with the profile's own ``style`` document -- ``elements``/``ribbon_text``
     included -- merged on top when present. Unlike ``_profile_style`` above,
     this does NOT drop per-element layout; it's for the real apply renderer
@@ -1547,14 +1443,10 @@ def _profile_style_doc(lib_cfg, cfg: Config) -> dict:
 def _apply_style_doc(lib_cfg, cfg: Config, overlay_names: Sequence[str]) -> dict:
     """Style document for a real apply render of one library's posters.
 
-    Starts from ``_profile_style_doc`` (so per-element offset/radius/colour/
-    status_colors take effect -- the whole point of this helper existing),
-    but forces each element's ``enabled`` flag to match ``overlay_names`` --
-    the existing, already-correct "which elements does this library show"
-    computation (``_profile_overlay_names``) -- rather than trusting the
-    style document's own per-element ``enabled`` flags. This keeps apply's
-    set of rendered elements identical to before this layout engine changed;
-    only HOW an enabled element looks is new, never WHICH elements render.
+    Starts from ``_profile_style_doc`` (per-element offset/radius/colour/
+    status_colors), but forces each element's ``enabled`` flag to match
+    ``overlay_names`` (``_profile_overlay_names``), not the document's own
+    flags: the style decides HOW an element looks, never WHICH elements render.
     """
     doc = _profile_style_doc(lib_cfg, cfg)
     elements = dict(doc.get("elements") or {})
@@ -1594,9 +1486,9 @@ def _build_api_actions(
     For ``list`` collections: match by explicit TMDb IDs.
     For ``filter`` collections/playlists: match by year/rating/genres.
     ``tmdb_collection`` is skipped in v1 (needs TMDb collection data).
-    ``trending_fetched`` (S9g2/K7b) is ``build_trending_data``'s second
+    ``trending_fetched`` (K7b) is ``build_trending_data``'s second
     return value: ``[(TrendingListConfig, [MdblistListItem])]``.
-    ``seasonal_mdblist_fetched`` (S9f2) is ``fetch_seasonal_mdblist_items``'s
+    ``seasonal_mdblist_fetched`` is ``fetch_seasonal_mdblist_items``'s
     return value: ``[MdblistListItem]`` for the Christmas holiday's MDBList
     source, or ``[]`` when not applicable.
     ``managed_names`` are the names of the Jellyfin collections Finmeta owns
@@ -1613,6 +1505,9 @@ def _build_api_actions(
     # Pre-fetch TMDb details for filter matching (reuses cache).
     # Keyed by (media_type, tmdb_id): a movie and a show can share a TMDb id.
     details_cache: Dict[tuple, Dict[str, Any]] = {}
+    # A failed lookup reads as "no genres/rating/studio": syncing on that would
+    # empty or delete collections, so detail-based syncs are skipped this run.
+    details_failed = False
     for ip in plan_items:
         if ip.tmdb_id is None or (ip.media_type, ip.tmdb_id) in details_cache:
             continue
@@ -1622,8 +1517,12 @@ def _build_api_actions(
             else:
                 details_cache[(ip.media_type, ip.tmdb_id)] = tmdb.tv_details(ip.tmdb_id, language=language)
         except Exception:
+            details_failed = True
             logger.debug("collection filter: TMDb details fetch failed for tmdb_id=%s",
                          ip.tmdb_id, exc_info=True)
+    if details_failed:
+        logger.warning("TMDb details lookups failed: collections that depend on them "
+                       "are left as they are this run")
 
     def _matches(details: Dict[str, Any], flt) -> bool:
         if flt is None:
@@ -1650,7 +1549,7 @@ def _build_api_actions(
     # members, deletes when empty) on a full all-libraries run with
     # sync_mode=sync -- a scoped run (one library page, one item) only sees a
     # subset of the library, so it stays additive ("create") there.
-    full_sync = library_name is None and cfg.sync_mode == "sync"
+    full_sync = library_name is None and cfg.sync_mode == "sync" and not details_failed
     for coll in cfg.collections:
         if library_name and coll.library != library_name:
             continue
@@ -1703,7 +1602,7 @@ def _build_api_actions(
                 name=pl.name, add_ids=add_ids,
             ))
 
-    # S9g1/K7a: optional per-status collections (e.g. "New Season Soon").
+    # K7a: optional per-status collections (e.g. "New Season Soon").
     # Named from the status KEY (title-cased), not STATUS_LABELS -- those are
     # the terse overlay-badge text (e.g. "NEW SEASON", date on the badge
     # itself), not a good collection name on their own.
@@ -1719,11 +1618,9 @@ def _build_api_actions(
                 name=name, add_ids=add_ids,
             ))
 
-    # S9g2/K7b: trending collections. Each list's tmdb_ids are matched
-    # against plan_items (movies AND shows -- a trending list can mix both);
-    # items the list has that aren't in a managed library are simply not
-    # matched (not downloaded -- K7b explicitly keeps this phase
-    # library-only, "missing items only listed in the report").
+    # K7b: trending collections. Each list's tmdb_ids are matched against
+    # plan_items (movies AND shows); titles not in a managed library are
+    # not matched (K7b is library-only).
     for lst, items in (trending_fetched or []):
         wanted = {it.tmdb_id for it in items if it.tmdb_id}
         add_ids = [ip.item_id for ip in plan_items if ip.tmdb_id in wanted]
@@ -1733,18 +1630,17 @@ def _build_api_actions(
                 name=lst.collection_name, add_ids=add_ids,
             ))
 
-    # S9f2: preset collections (chart + adaptive seasonal calendar). Only
-    # evaluated on a full (all-libraries) plan/apply -- library_name set
-    # means this call only saw a subset of the library's items, which would
-    # make the executor's membership-sync (see _apply_api_action's "sync"
-    # branch) wrongly remove items that belong to a library outside this
-    # scoped run.
+    # Preset collections (chart + adaptive seasonal calendar), full
+    # all-libraries runs only: a scoped run sees a subset of items, and the
+    # executor's membership sync would wrongly remove the rest.
     if library_name is None:
         # Chart presets: always-on, one collection per configured id.
         for preset_id in active:
             preset = KNOWN_PRESETS.get(preset_id)
             if preset is None or preset.kind != "chart":
                 continue  # stale/unknown id, or handled by the seasonal block below
+            if details_failed:
+                continue  # TMDb lookups failed: leave the collection as it is
             media_type = "movie" if preset.library_type == "movies" else "tvshow"
             candidates = [ip for ip in plan_items if ip.media_type == media_type]
             flt = Filter(min_rating=preset.min_rating) if preset.min_rating else None
@@ -1773,6 +1669,8 @@ def _build_api_actions(
             preset = KNOWN_PRESETS.get(preset_id)
             if preset is None or preset.kind != "studio":
                 continue
+            if details_failed:
+                continue  # TMDb lookups failed: leave the collection as it is
             wanted_cos = set(preset.company_ids)
             add_ids = [
                 ip.item_id for ip in plan_items
@@ -1794,11 +1692,13 @@ def _build_api_actions(
         # Network presets: shows whose TMDb `networks` include the preset's name, and for a
         # streamer (company_ids) also movies/shows its own studio produced.
         # Poster logo: Kometa's transparent network logo -- the same one the Collections
-        # page previews (all 272 exist), so what the operator sees is what a run uses.
+        # page previews, so what the user sees is what a run uses.
         for preset_id in active:
             preset = KNOWN_PRESETS.get(preset_id)
             if preset is None or preset.kind != "network":
                 continue
+            if details_failed:
+                continue  # TMDb lookups failed: leave the collection as it is
             wanted = {n.lower() for n in preset.network_names}
             add_ids = []
             cos = set(preset.company_ids)
@@ -1831,7 +1731,7 @@ def _build_api_actions(
         # and (Currently Airing) whose next episode is within preset.within_days.
         shows = [ip for ip in plan_items if ip.media_type == "tvshow"]
         status_known = any(ip.tv_status for ip in shows)
-        today = datetime.now(timezone.utc).date()
+        today = datetime.now().astimezone().date()  # local date, as the holiday windows
         for preset_id in active:
             preset = KNOWN_PRESETS.get(preset_id)
             if preset is None or preset.kind != "tv_status":
@@ -1852,7 +1752,7 @@ def _build_api_actions(
         # shortcut: a franchise that drops below the minimum keeps its old
         # collection (no sync action is emitted for it); delete it on the
         # In Jellyfin tab. Upgrade if that turns out to happen in practice.
-        if "franchises" in active:
+        if "franchises" in active and not details_failed:
             franchises: Dict[int, tuple] = {}
             for ip in plan_items:
                 if ip.media_type != "movie" or ip.tmdb_id is None:
@@ -1871,15 +1771,18 @@ def _build_api_actions(
         # calendar of independently date-windowed holidays (SEASONAL_CALENDAR).
         # Each holiday becomes its own Jellyfin collection, synced/deleted the
         # same way as the chart presets above.
-        if "adaptive_seasonal" in active:
+        if "adaptive_seasonal" in active and not details_failed:
             movie_candidates = [ip for ip in plan_items if ip.media_type == "movie"]
             keyword_cache: Dict[int, set] = {}
+            keyword_failed = False
 
             def _item_keyword_names(tmdb_id: int) -> set:
+                nonlocal keyword_failed
                 if tmdb_id not in keyword_cache:
                     try:
                         kws = tmdb.movie_keywords(tmdb_id)
                     except Exception:
+                        keyword_failed = True
                         kws = []
                     keyword_cache[tmdb_id] = {
                         (k.get("name") or "").lower() for k in kws
@@ -1918,13 +1821,15 @@ def _build_api_actions(
                                     ip.tmdb_id in holiday.tmdb_movies
                                     or coll.get("id") in holiday.tmdb_collections):
                                 add_ids.append(ip.item_id)
+                if holiday.match == "keyword" and keyword_failed:
+                    continue  # keyword lookups failed: leave the collection as it is
                 actions.append(ApiAction(
                     action="sync", kind="collection",
                     name=holiday.label, add_ids=add_ids,
                 ))
 
     # Poster styling for preset collections (by collection name), and the Kometa
-    # poster when the operator chose collection_posters "kometa".
+    # poster when collection_posters is "kometa".
     styles: Dict[str, tuple] = {h.label: ("Holiday", h.accent, h.kometa_image) for h in SEASONAL_CALENDAR}
     for pid in active:
         p = KNOWN_PRESETS.get(pid)
@@ -2017,11 +1922,11 @@ def build_collections_plan(
     progress_cb: Optional[Callable[[int, int], None]] = None,
     config_dir: Optional[Path] = None,
 ) -> WritePlan:
-    """Collections only (operator 2026-11-30): the same all-libraries
-    collection actions a full plan builds, without any artwork, NFO or
-    overlay work. TMDb details/keywords come from the TMDb cache (7 days),
-    so a repeat run only looks up titles added since, and the executor's
-    sync only adds/removes the members that changed."""
+    """Collections only: the same all-libraries collection actions a full
+    plan builds, without any artwork, NFO or overlay work. TMDb details/
+    keywords come from the TMDb cache (7 days), so a repeat run only looks up
+    titles added since, and the executor's sync only adds/removes the members
+    that changed."""
     language = cfg.language
     scoped: List[Tuple[str, Item]] = []
     for name, lib in cfg.libraries.items():
@@ -2089,7 +1994,7 @@ def build_plan(
 
     ``library`` is a config library name (e.g. "Movies").
     ``item_id`` is a Jellyfin item ID (overrides library scope).
-    ``secrets`` (S9g1, optional) is anything with ``.get(name) ->
+    ``secrets`` (optional) is anything with ``.get(name) ->
     Optional[str]`` (``AppContext.secrets``) -- used to resolve Sonarr API
     keys for TV show status overlays/collections. ``None`` (CLI/tests) means
     no Sonarr lookups happen; status overlays simply render nothing.
@@ -2097,13 +2002,8 @@ def build_plan(
     all-libraries scope ignore them) page the per-item work -- see the
     pagination block below. ``WritePlan.total_items`` is set only when
     ``limit`` is given, to the count of Movie/Series items BEFORE slicing.
-    ``progress_cb`` (optional), called ``(done, total)`` after each item in
-    the main per-item loop below -- a plan/apply run had exactly ONE log
-    line ("started") until it finished, however long that took (no cap on
-    how many items a single "Plan library"/"Apply library" run processes).
-    A large library-wide run with several rating/image sources enabled can
-    legitimately take many minutes; with zero visibility in between, that
-    looked indistinguishable from a hung job -- reported live.
+    ``progress_cb`` (optional) is called ``(done, total)`` after each item in
+    the main per-item loop, so a long run shows progress.
     """
     mapper = PathMapper.from_config([
         {"jellyfin": m.jellyfin, "local": m.local} for m in cfg.path_mappings
@@ -2113,40 +2013,28 @@ def build_plan(
     if config_dir is None:
         config_dir = DEFAULT_CONFIG_DIR
 
-    provider_warnings_raw: List[Dict[str, object]] = []  # S9d2-fix2 step 6b
+    provider_warnings_raw: List[Dict[str, object]] = []
     items: List[Item] = []
     lib_name: Optional[str] = None
     lib_cfg = None
 
     # Pagination (single-library browse scope only): bound the expensive
-    # per-item work below (TMDb/fanart/etc. lookups) to one page, BEFORE any
-    # of it runs -- slicing after the fact wouldn't save anything. Profiled
-    # 2026-10-23: ~7s/item cold (network-bound), so an unbounded library view
-    # does not scale past a handful of titles without this. Pagination fix
-    # (2026-10-30): the Movie/Series filter and the Limit/StartIndex now both
-    # happen AT Jellyfin via get_items_page()/iter_items() -- a whole-library
-    # fetch with no type filter or limit also pulls every season/episode with
-    # Path/ProviderIds/Overview, and that unbounded response is what timed
-    # out on a tester's large library (ReadTimeout even with limit=1, since
-    # the old code fetched everything before slicing locally).
+    # per-item work (~7s/item cold) to one page before any of it runs. The
+    # Movie/Series filter and Limit/StartIndex happen AT Jellyfin: an
+    # unfiltered whole-library fetch also pulls every season/episode and
+    # times out on large libraries.
     total_items: Optional[int] = None
 
     if item_id:
         item = jf.get_item(item_id)
         items = [item]
-        # S9d4c step 2a: resolve the item's ACTUAL library from its parent
-        # chain (not "first config entry"). Falls back to the first library
-        # config only when no ancestor matches any configured library.
+        # Resolve the item's ACTUAL library from its path (not "first
+        # config entry").
         lib_name, lib_cfg = _resolve_item_library(item, jf, cfg)
         if lib_cfg is None:
-            # item.path didn't match any configured library's Locations --
-            # return here, before the generic "fill in a non-None default"
-            # fallback below gets a chance to silently borrow an unrelated
-            # library's config for this item (see _resolve_item_library's
-            # docstring; reported live as a misleading "library disabled:
-            # <unrelated name>" 404 on an item from a different, enabled
-            # library whose path just didn't line up with Jellyfin's
-            # reported Locations for it).
+            # No configured library matched: return before the non-None
+            # default fallback below borrows an unrelated library's config
+            # (see _resolve_item_library).
             from finmeta.engine.plan import ProviderWarning
             return WritePlan(
                 items=[], api_actions=[], unmatched=[],
@@ -2195,25 +2083,18 @@ def build_plan(
     if lib_cfg is None and cfg.libraries:
         fallback_name = next(iter(cfg.libraries))
         lib_cfg = cfg.libraries[fallback_name]
-        # Bug fix: this fallback only exists to give per-item code a non-None
-        # default (see item_lib below). It must NOT set lib_name on a true
-        # all-libraries run -- that would make _build_api_actions think this
-        # is a scoped single-library call and skip every preset/seasonal
-        # collection (Top 50 Popular, Highest Rated, Adaptive Seasonal)
-        # on every full plan/apply, which is exactly what was happening.
+        # This fallback only gives per-item code a non-None default. It must
+        # NOT set lib_name on an all-libraries run, or _build_api_actions
+        # treats it as scoped and skips every preset/seasonal collection.
         if not is_multi:
             lib_name = fallback_name
     if lib_cfg is None:
         raise ValueError("no library config found")
 
-    # S9d4c step 2a: master switch. A disabled library produces an empty plan
-    # (with a warning) and no further Jellyfin/TMDb work for its scope.
-    # Only applies to a single-library/item scope: in the all-libraries scope
-    # (is_multi) ``lib_cfg`` above is just a fallback value for code further
-    # down, not necessarily the library being asked about, so bailing out here
-    # would wrongly blank the whole multi-library plan whenever the FIRST
-    # configured library happens to be disabled. Multi-library scope already
-    # skips disabled libraries per item, below.
+    # Master switch: a disabled library produces an empty plan (with a
+    # warning) and no further Jellyfin/TMDb work. Single-library/item scope
+    # only: in the all-libraries scope ``lib_cfg`` is just a fallback value,
+    # and disabled libraries are skipped per item below.
     if not is_multi and not getattr(lib_cfg, "enabled", False):
         from finmeta.engine.plan import ProviderWarning
         return WritePlan(
@@ -2226,7 +2107,7 @@ def build_plan(
     plan_items: List[ItemPlan] = []
     unmatched: List[UnmatchedItem] = []
 
-    # S9g1/K7a: one Sonarr lookup for the whole build, not per show.
+    # K7a: one Sonarr lookup for the whole build, not per show.
     # Only a Series ever reads it, so a movie must not wait for Sonarr.
     sonarr_index: Dict[str, Any] = {}
     if any(it.type == "Series" for it in items):
@@ -2236,26 +2117,19 @@ def build_plan(
                 need=(items[0].provider_ids or {}).get("Tvdb"))
         else:
             sonarr_index = build_sonarr_index(cfg, secrets)
-    # S9g2/K7b: one MDBList trending fetch per list for the whole build.
+    # K7b: one MDBList trending fetch per list for the whole build.
     trending_rank_by_tmdb, trending_fetched = build_trending_data(cfg, secrets)
-    # S9f2: Christmas's MDBList source (Adaptive Seasonal Collections).
+    # Christmas's MDBList source (Adaptive Seasonal Collections).
     seasonal_mdblist_fetched = fetch_seasonal_mdblist_items(cfg, secrets)
 
-    # Batched MediaStreams fetch (S9d1 step 3): one /Items?Ids=a,b,c request per
+    # Batched MediaStreams fetch: one /Items?Ids=a,b,c request per
     # batch_size of items instead of one per item. Items without overlays via
     # their library profile never need streams, so they are excluded up front.
     def _overlay_target_id(it: Item) -> Optional[str]:
         if it.type == "Movie":
             return it.id
         if it.type == "Series":
-            first_ep = jf.get_items_page(
-                parent_id=it.id, recursive=True,
-                include_item_types=["Episode"],
-                sort_by=["ParentIndexNumber", "IndexNumber"],
-                sort_order="Ascending", limit=1,
-            ).items
-            if first_ep:
-                return first_ep[0].id
+            return _first_episode_id(jf, it.id)
         return None
 
     streams_by_id: Dict[str, List[Dict[str, Any]]] = {}
@@ -2282,10 +2156,8 @@ def build_plan(
     total_items_for_progress = len(items)
     for idx, item in enumerate(items, 1):
         if progress_cb:
-            # Reports "about to process", not "finished" -- simpler and
-            # correct regardless of which of the several `continue`s below
-            # a given item hits (disabled library, non-media type, season/
-            # episode), no need to track every exit path separately.
+            # Reports "about to process", so every `continue` below is
+            # covered without tracking each exit path.
             progress_cb(idx, total_items_for_progress)
         # Determine the library config for this item
         if is_multi:
@@ -2294,21 +2166,18 @@ def build_plan(
                 item_lib = cfg.libraries[item_lib_name]
             else:
                 item_lib = lib_cfg
-            # Audit 2026-11-11 "B4": carried onto the resulting ItemPlan so
-            # the executor can look up THIS item's own library (e.g. for
-            # metadata.fields) instead of guessing "first configured
-            # library of the right type" -- see executor._nfo_bytes.
+            # Audit B4: carried onto the ItemPlan so the executor looks up
+            # THIS item's library (e.g. metadata.fields); see executor._nfo_bytes.
             item_library_name = item_lib_name
         else:
             item_lib = lib_cfg
             item_library_name = lib_name
 
-        # S9d4c step 2a: items in a disabled library are skipped entirely.
+        # Items in a disabled library are skipped entirely.
         if not getattr(item_lib, "enabled", False):
             continue
 
-        # Skip non-media items. (This used to also assign a `media_type` that
-        # nothing read -- the branches below re-derive it from item.type.)
+        # Skip non-media items.
         if item.type not in ("Movie", "Series", "Season", "Episode"):
             continue
 
@@ -2316,17 +2185,9 @@ def build_plan(
         if item.type == "Series":
             match = match_item(item, tmdb, "tvshow", language)
             if match.tmdb_id is None:
-                # Mirror the Movie branch below: a show matching_item couldn't
-                # resolve to TMDb must be reported in plan.unmatched (with a
-                # reason) exactly like a movie is. Before this fix, only
-                # Movies got this treatment -- an unmatched Series fell
-                # through to _build_tvshow_plan, which returns an empty,
-                # tmdb_id=None ItemPlan that then fails the "if ip.files or
-                # ip.tmdb_id" append check below, vanishing from BOTH
-                # plan.items and plan.unmatched. GET /api/items/{id}/plan then
-                # couldn't find it in either list and raised a bare, reasonless
-                # "item {id} not in plan" 404 -- reported live for a TV library
-                # where several shows don't have a TMDb match.
+                # Like the Movie branch: an unmatched show must land in
+                # plan.unmatched with a reason, or it vanishes from both lists
+                # and GET /api/items/{id}/plan 404s without one.
                 unmatched.append(UnmatchedItem(
                     item_id=item.id, name=item.name, reason=match.reason))
                 continue
@@ -2372,8 +2233,8 @@ def build_plan(
         managed_names=_managed_collection_names(jf, config_dir) if lib_name is None else None,
     ))
 
-    # S9d2-fix2 step 6b: surface provider errors (e.g. TMDb 401) that degraded
-    # to "no candidates" — never silent.
+    # Surface provider errors (e.g. TMDb 401) that degraded to
+    # "no candidates" -- never silent.
     from finmeta.engine.plan import ProviderWarning
     plan = WritePlan(
         items=plan_items, api_actions=api_actions, unmatched=unmatched,

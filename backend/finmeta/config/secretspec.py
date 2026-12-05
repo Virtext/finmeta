@@ -26,8 +26,8 @@ class SecretSpec:
 def server_secret_name(server_type: str) -> str:
     """Settings-store name of the media server key: one per ``server.type`` (2.4).
 
-    Before 2.4 every type shared ``jellyfin_api_key``, so saving a Jellyfin key
-    after switching type overwrote the Emby/Silo key.
+    A shared name would let saving a Jellyfin key after switching type
+    overwrite the Emby/Silo key.
     """
     return f"{server_type}_api_key"
 
@@ -165,7 +165,7 @@ def valid_api_key_ref(cfg, name: str) -> bool:
 
     Known specs (fixed + per-instance) or the store-backed instance-key shape
     (``<kind>_<inst>_api_key``). Anything else is an invalid reference — e.g.
-    an operator-typed string in ``media_apps.*[].api_key`` that was never saved
+    a user-typed string in ``media_apps.*[].api_key`` that was never saved
     as a secret. Used by the config view to flag instances that need re-saving.
     """
     if not name:
@@ -195,14 +195,14 @@ def is_arr_secret_name(name: str) -> bool:
 
 
 def _arr_instance_specs(cfg) -> List[SecretSpec]:
-    """One spec per Sonarr/Radarr instance (S9f1a): the secret named by the
+    """One spec per Sonarr/Radarr instance: the secret named by the
     instance's ``api_key`` field. No fixed env var — set it in Settings."""
     out: List[SecretSpec] = []
     for kind in ("sonarr", "radarr"):
         for inst in getattr(cfg.media_apps, kind, []):
             if not inst.api_key:
                 continue
-            # S9d2-fix2 step 6a: only accept well-formed instance-key names —
+            # Only accept well-formed instance-key names —
             # an invalid reference (any other string) must not surface as a
             # secret; the instance is flagged in the config view instead.
             if not is_arr_secret_name(inst.api_key):

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../ui';
 import { getHelp, getItemsLight, getLibraries } from '../api';
 import { navigate } from './router';
+import type { HelpResp } from '../types';
 
 // Global search (⌘K / Ctrl+K). SPEC_S14_UI.md flagged this as a deferred
 // "fake affordance" risk until there was something real to search --
@@ -25,6 +26,12 @@ const MIN_QUERY_LEN = 2;
 const MAX_PER_LIBRARY = 6;
 const MAX_SETTINGS = 6;
 
+// Libraries and help are fetched once per open, not per keystroke.
+const loadSources = () => ({
+  libs: getLibraries().then((r) => r.libraries, () => []),
+  help: getHelp().then((r) => r.help, () => ({}) as HelpResp['help']),
+});
+
 export interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
@@ -37,9 +44,11 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps): React.Re
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const debounceRef = useRef<number | null>(null);
+  const sources = useRef<ReturnType<typeof loadSources> | null>(null);
 
   useEffect(() => {
     if (open) {
+      sources.current = loadSources();
       setQuery('');
       setResults([]);
       setActive(0);
@@ -52,12 +61,14 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps): React.Re
     if (debounceRef.current) window.clearTimeout(debounceRef.current);
     if (query.trim().length < MIN_QUERY_LEN) { setResults([]); setLoading(false); return; }
     setLoading(true);
+    let stale = false;
     debounceRef.current = window.setTimeout(() => {
       const q = query.trim();
       const qLower = q.toLowerCase();
+      const src = sources.current ??= loadSources();
 
-      const itemsPromise = getLibraries().then((libs) =>
-        Promise.all(libs.libraries.map((l) =>
+      const itemsPromise = src.libs.then((libs) =>
+        Promise.all(libs.map((l) =>
           getItemsLight(l.name, { limit: MAX_PER_LIBRARY, offset: 0, search: q })
             .then((r) => r.items.map((it): Result => ({
               kind: 'item',
@@ -70,8 +81,8 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps): React.Re
         )),
       ).then((perLib) => perLib.flat());
 
-      const settingsPromise = getHelp().then((r) => {
-        const matches = Object.entries(r.help)
+      const settingsPromise = src.help.then((help) => {
+        const matches = Object.entries(help)
           .filter(([key, h]) => key.toLowerCase().includes(qLower) || h.short.toLowerCase().includes(qLower))
           .slice(0, MAX_SETTINGS)
           .map(([key, h]): Result => ({
@@ -85,10 +96,10 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps): React.Re
       }).catch(() => [] as Result[]);
 
       Promise.all([itemsPromise, settingsPromise])
-        .then(([items, settings]) => { setResults([...items, ...settings]); setActive(0); })
-        .finally(() => setLoading(false));
+        .then(([items, settings]) => { if (!stale) { setResults([...items, ...settings]); setActive(0); } })
+        .finally(() => { if (!stale) setLoading(false); });
     }, DEBOUNCE_MS);
-    return () => { if (debounceRef.current) window.clearTimeout(debounceRef.current); };
+    return () => { stale = true; if (debounceRef.current) window.clearTimeout(debounceRef.current); };
   }, [query]);
 
   const select = (r: Result) => { r.go(); onClose(); };

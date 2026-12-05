@@ -224,7 +224,6 @@ def test_findings_filters_paging_and_404s(ctx_factory):
         _f("duplicates.multi_version", "info", item="d1", name="Dup", fix="none"),
     ])
     with _client(ctx) as client:
-        assert client.get("/api/scans").json()["scans"][0]["scan_id"] == scan_id
         body = client.get(f"/api/scans/{scan_id}/findings",
                           params={"check": "artwork", "limit": 2}).json()
         assert (body["total"], body["has_more"]) == (4, True)
@@ -246,7 +245,6 @@ def test_latest_is_empty_before_any_scan(ctx_factory):
     with _client(ctx) as client:
         body = client.get("/api/scans/latest").json()
         assert body["scan"] is None and body["counts"]["by_severity"] == {}
-        assert client.get("/api/scans").json()["scans"] == []
 
 
 # ---------------------------------------------------------------------------
@@ -489,7 +487,7 @@ def test_keep_scans_from_config_prunes_old_scans(ctx_factory):
         _wait_for_run(ctx)
         second = client.post("/api/runs", json={"action": "scan"}).json()["job_id"]
         _wait_for_run(ctx)
-        scans = client.get("/api/scans").json()["scans"]
+        scans = scan_store.list_scans(ctx.db_path)
         assert [s["scan_id"] for s in scans] == [second]
         # the pruned scan's findings went with it
         assert client.get(f"/api/scans/{first}").status_code == 404

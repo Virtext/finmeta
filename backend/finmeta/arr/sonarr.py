@@ -1,4 +1,4 @@
-"""Sonarr v3 client (S9f1a).
+"""Sonarr v3 client.
 
 ``X-Api-Key`` header. Exposes system status, the series list and the
 calendar, all GET. The one write (image writing on/off) is in
@@ -15,7 +15,7 @@ def _series_view(s: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "id": s.get("id"),
         "title": s.get("title"),
-        # S10c: Sonarr's own UI route is /series/<titleSlug>, so a missing-
+        # Sonarr's own UI route is /series/<titleSlug>, so a missing-
         # episode finding can link straight to the series.
         "titleSlug": s.get("titleSlug"),
         "status": s.get("status"),  # continuing | ended | upcoming | deleted
@@ -74,5 +74,5 @@ class SonarrClient(ArrClient):
 
     def root_folders(self) -> List[Dict[str, Any]]:
         """``GET /api/v3/rootfolder`` — this instance's configured root
-        folders (S9g3: used to refuse a Coming Soon folder that overlaps one)."""
+        folders."""
         return self._get("/api/v3/rootfolder") or []

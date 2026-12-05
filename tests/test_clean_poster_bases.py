@@ -14,14 +14,11 @@ from types import SimpleNamespace
 
 from PIL import Image
 
+from _overlay_helpers import text_render
 from finmeta.engine.overlay import (
-    TextBadge, overlay_file_write, prune_clean_bases, read_clean_base, render_poster,
+    overlay_file_write, prune_clean_bases, read_clean_base,
 )
-from finmeta.config.models import OverlayStyle
 from finmeta.sources.candidate import Candidate
-
-STYLE = OverlayStyle(position="bottom_left", margin=10, font_size=20,
-                     bg="#000000", fg="#FFFFFF", radius=4)
 
 
 def _poster(color=(10, 20, 30)) -> bytes:
@@ -38,8 +35,8 @@ def test_remote_base_is_stored_and_read_back(tmp_path):
     cfg = tmp_path / "config"
     clean = _poster()
     fw = overlay_file_write(target_path=tmp_path / "m" / "poster.jpg", candidate_bytes=clean,
-                            candidate_ref="https://tmdb/x.jpg", badges=[TextBadge(text="4K")],
-                            style=STYLE, config_dir=cfg)
+                            candidate_ref="https://tmdb/x.jpg", render_fn=text_render("4K"),
+                            config_dir=cfg)
     assert fw.meta["lock_sha256"] == _sha(clean)
     assert read_clean_base(_sha(clean), config_dir=cfg) == clean
     assert read_clean_base(None, config_dir=cfg) is None
@@ -51,8 +48,8 @@ def test_local_file_base_is_not_stored(tmp_path):
     cfg = tmp_path / "config"
     clean = _poster()
     overlay_file_write(target_path=tmp_path / "m" / "poster.jpg", candidate_bytes=clean,
-                       candidate_ref=str(tmp_path / "folder.jpg"), badges=[TextBadge(text="4K")],
-                       style=STYLE, config_dir=cfg)
+                       candidate_ref=str(tmp_path / "folder.jpg"), render_fn=text_render("4K"),
+                       config_dir=cfg)
     assert read_clean_base(_sha(clean), config_dir=cfg) is None
 
 
@@ -63,7 +60,7 @@ def test_changed_or_marked_stored_file_is_ignored(tmp_path):
     clean = _poster()
     (root / _sha(clean)).write_bytes(_poster((1, 2, 3)))          # content != name
     assert read_clean_base(_sha(clean), config_dir=cfg) is None
-    marked = render_poster(clean, [TextBadge(text="x")], STYLE)
+    marked = text_render("x")(clean)
     (root / _sha(marked)).write_bytes(marked)
     assert read_clean_base(_sha(marked), config_dir=cfg) is None
 

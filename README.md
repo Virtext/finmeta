@@ -4,94 +4,39 @@
 
 # Finmeta
 
-Finmeta is a self-hosted metadata and artwork manager for **Jellyfin** —
-a Jellyfin-native alternative to [Kometa](https://kometa.wiki) (formerly
-Plex Meta Manager). It enriches selected libraries with metadata, artwork,
-poster overlays, theme music, collections and playlists, and ships with a
-web UI for configuration, live preview, and plan/apply control.
+Finmeta is a self-hosted metadata and artwork manager, originally built for
+**Jellyfin**. It handles metadata, artwork, poster overlays, theme music,
+collections and playlists, with a web UI for configuration, live preview and
+plan/apply control.
 
-> Status: 2.0, actively developed. Core flows (plan → apply → undo,
-> overlays, collections, trending, TV status) work end-to-end against a
-> real Jellyfin server. See the open items in the repo's issue tracker
+**Emby** is supported because its API is close enough to Jellyfin's to share
+the same code path. **Silo** support was added later, because it is a
+promising open-source media server. It has its own integration against Silo's
+own API, not a Jellyfin emulation layer.
+
+Finmeta connects to one media server at a time.
+
+> Status: 2.4, actively developed. Core flows (plan → apply → undo,
+> overlays, collections, trending, TV status) work end-to-end against real
+> Jellyfin and Silo servers. See the open items in the repo's issue tracker
 > for what's still in progress.
 
-## ⚠️ Upgrade notice: episodes showing only a date (November 2026)
+## Supported servers
 
-**Who is affected:** anyone who ran Finmeta before 21 November 2026 with a
-TV or anime library enabled. Metadata writing is on by default, so this is
-most installs.
+| Server | Status |
+|---|---|
+| [Jellyfin](https://jellyfin.org) | Primary — what Finmeta was designed for |
+| [Silo](https://github.com/Silo-Server/silo-server) | Supported — added later, native integration against Silo's own API |
+| [Emby](https://emby.media) | Supported — shares the Jellyfin code path |
+| Plex and other closed platforms | Not supported, and not planned |
 
-**What happened:** older versions wrote `<lockdata>true</lockdata>` into every
-`tvshow.nfo`. Jellyfin then locks the series *and every episode added after
-it*, and a locked episode never reads its own NFO. New episodes show up with
-only the series name and a file date instead of their title. Older versions
-also overwrote `tvshow.nfo`/`movie.nfo` files written by Sonarr, Radarr or
-Jellyfin, so the two tools rewrote each other's file every night.
-
-**What the new version does:**
-- Finmeta writes an NFO only when there is none, or when it is Finmeta's own.
-  Files from Sonarr, Radarr, Jellyfin or a human are left alone.
-- `tvshow.nfo` no longer carries `lockdata` (`movie.nfo` still does).
-- **Health → scan** shows each affected series as *"Locked by Finmeta"*, and
-  **Overview** shows a *"Repair locked series"* button.
-
-**What you need to do:**
-1. Update the container.
-2. Run a scan (Overview → *Scan libraries*).
-3. Click **Repair locked series** on Overview. It removes the lock from
-   Finmeta's own `tvshow.nfo` files (backed up, undoable), unlocks the series
-   and their episodes in Jellyfin, and re-reads only the affected episodes.
-   It runs as one background job and is deliberately slow, so Jellyfin and
-   providers such as AniDB are not flooded. With hundreds of series it can
-   take an hour; progress is in **Activity**.
-4. Run a new scan afterwards. The *"Locked by Finmeta"* findings should be gone.
-
-With `dry_run: true`, series whose `tvshow.nfo` still needs the fix are skipped
-(the repair would otherwise write a file). Turn `dry_run` off for the repair, or
-run a normal apply first.
+Development focuses on open-source servers, so Jellyfin and Silo come first.
+Closed platforms that tie features to an account or a paid service are out of
+scope.
 
 ## Screenshots
 
-<table>
-<tr>
-<td width="50%">
-
-**Library browser** — plan/apply per item or for the whole library
-![Library browser](docs/assets/screenshots/library-browser.png)
-
-</td>
-<td width="50%">
-
-**Artwork candidates** — every matching poster, ranked, one click to pick
-![Artwork candidates](docs/assets/screenshots/candidates.png)
-
-</td>
-</tr>
-<tr>
-<td width="50%">
-
-**Overlay editor** — per-status TV ribbon colours and position/offset,
-tuned independently of every other overlay element
-![Per-status overlay colours](docs/assets/screenshots/overlay-status-colors.png)
-
-</td>
-<td width="50%">
-
-**Overlay preview** — pick any library, search for a title, see the
-rendered poster before anything is written
-![Overlay preview search](docs/assets/screenshots/overlay-preview-search.png)
-
-</td>
-</tr>
-</table>
-
-### Modern UI (opt-in)
-
-A redesigned shell is available alongside the screens above — same
-backend, same safety guarantees, a reworked interface. It's opt-in so an
-existing install sees exactly what it saw before until you switch:
-append `?ui=modern` to the URL once, or flip it on from Settings (the
-choice is then remembered).
+All screenshots use dark mode and the repo's own test library.
 
 <table>
 <tr>
@@ -99,30 +44,29 @@ choice is then remembered).
 
 **Overview** — libraries, latest scan, recent runs, service health and
 artwork coverage at a glance
-![Overview](docs/assets/screenshots/modern-overview.png)
+![Overview](docs/assets/screenshots/overview.png)
 
 </td>
 <td width="50%">
 
-**Library** — browse a library's poster grid with live overlay badges,
-search, and bulk plan/apply
-![Library](docs/assets/screenshots/modern-library.png)
+**Live canvas** — drag badges onto a real title's poster and compare with
+the server-rendered result before anything is written
+![Overlay live canvas](docs/assets/screenshots/overlay-canvas.png)
 
 </td>
 </tr>
 <tr>
 <td width="50%">
 
-**Overlay editor** — base settings and per-element controls for a
-profile, with a live canvas preview against any real title
-![Overlay editor](docs/assets/screenshots/modern-overlay-editor.png)
+**Collections** — seasonal and chart presets, kept in sync on the media
+server through its API (no `collection.nfo`)
+![Collections](docs/assets/screenshots/collections.png)
 
 </td>
 <td width="50%">
 
-**Collections** — built-in seasonal and chart presets, kept in sync in
-Jellyfin with no `collection.nfo`
-![Collections](docs/assets/screenshots/modern-collections.png)
+**Settings** — pick Jellyfin, Silo or Emby, then connect your services
+![Settings](docs/assets/screenshots/settings.png)
 
 </td>
 </tr>
@@ -130,10 +74,9 @@ Jellyfin with no `collection.nfo`
 
 ## Why not just use Kometa?
 
-Kometa is built around Plex first, with Jellyfin support layered on top.
-Finmeta is Jellyfin-native from the ground up: it talks to the Jellyfin API
-directly, understands Jellyfin's own image/NFO conventions, and its UI is
-built for Jellyfin's data model rather than translated from Plex's. Its
+Kometa is built around Plex first. Finmeta was built for Jellyfin from the
+ground up: it talks to the Jellyfin API directly and follows Jellyfin's own
+image and NFO conventions, instead of translating from Plex's data model. Its
 overlay badges are rendered in a style compatible with Kometa's own
 defaults, but Finmeta does not import a Kometa `config.yml` or any other
 Kometa configuration — image packs are placed by hand under
@@ -331,6 +274,41 @@ If both are correct and you still see a permission error, check that the
 host directory itself isn't read-only and that no other process (an
 antivirus, a second container) holds an exclusive lock on it.
 
+### Episodes show only a date (upgrading from before 21 November 2026)
+
+**Who is affected:** anyone who ran Finmeta before 21 November 2026 with a
+TV or anime library enabled. Metadata writing is on by default, so this is
+most installs.
+
+**What happened:** older versions wrote `<lockdata>true</lockdata>` into every
+`tvshow.nfo`. Jellyfin then locks the series *and every episode added after
+it*, and a locked episode never reads its own NFO. New episodes show up with
+only the series name and a file date instead of their title. Older versions
+also overwrote `tvshow.nfo`/`movie.nfo` files written by Sonarr, Radarr or
+Jellyfin, so the two tools rewrote each other's file every night.
+
+**What the new version does:**
+- Finmeta writes an NFO only when there is none, or when it is Finmeta's own.
+  Files from Sonarr, Radarr, Jellyfin or a human are left alone.
+- `tvshow.nfo` no longer carries `lockdata` (`movie.nfo` still does).
+- **Health → scan** shows each affected series as *"Locked by Finmeta"*, and
+  **Overview** shows a *"Repair locked series"* button.
+
+**What you need to do:**
+1. Update the container.
+2. Run a scan (Overview → *Scan libraries*).
+3. Click **Repair locked series** on Overview. It removes the lock from
+   Finmeta's own `tvshow.nfo` files (backed up, undoable), unlocks the series
+   and their episodes in Jellyfin, and re-reads only the affected episodes.
+   It runs as one background job and is deliberately slow, so Jellyfin and
+   providers such as AniDB are not flooded. With hundreds of series it can
+   take an hour; progress is in **Activity**.
+4. Run a new scan afterwards. The *"Locked by Finmeta"* findings should be gone.
+
+With `dry_run: true`, series whose `tvshow.nfo` still needs the fix are skipped
+(the repair would otherwise write a file). Turn `dry_run` off for the repair, or
+run a normal apply first.
+
 ## Architecture
 
 For a deeper look at how Finmeta is put together — the plan → apply → undo
@@ -351,8 +329,16 @@ Manager community:
   built directly from Kometa's published `defaults/movie/seasonal.yml`
   logic. There is no feature that imports a user's own Kometa
   configuration.
-- **[Jellyfin](https://jellyfin.org)** — the media server Finmeta is
+- **[Kometa Default-Images](https://github.com/Kometa-Team/Default-Images)** —
+  the optional "Kometa posters" for collections and the network badge logos.
+  They are downloaded from that repo on request and never shipped with
+  Finmeta.
+- **[Jellyfin](https://jellyfin.org)** — the media server Finmeta was
   built for.
+- **[Silo](https://github.com/Silo-Server/silo-server)** — the open-source
+  media server Finmeta also supports.
+- **[Emby](https://emby.media)** — supported through the same code path as
+  Jellyfin.
 - **[TMDb](https://www.themoviedb.org)** — the primary metadata and
   artwork source. This product uses the TMDb API but is not endorsed or
   certified by TMDb.

@@ -8,10 +8,12 @@ from typing import Annotated, List, Literal, Optional, Tuple
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from PIL import Image
 from pydantic import BaseModel, Field
 
 from finmeta.api.deps import get_ctx
+from finmeta.api.routes_backup import _read_capped_body
 from finmeta.api.state import AppContext
 from finmeta.engine import managed_collections
 from finmeta.engine.collection_poster import (
@@ -250,9 +252,7 @@ async def set_poster(request: Request, collection_id: str = _ID,
     """Your own poster (raw JPEG/PNG body). Finmeta's runs only add a poster
     to collections that have none, so this one is kept."""
     _refuse_if_dry_run(ctx)
-    data = await request.body()
-    if len(data) > MAX_POSTER_BYTES:
-        raise HTTPException(status_code=413, detail="poster larger than 10 MB")
+    data = await _read_capped_body(request, MAX_POSTER_BYTES, "poster")
     content_type = is_image(data)
     if content_type is None:
         raise HTTPException(status_code=415, detail="poster must be a JPEG or PNG image")
@@ -261,7 +261,7 @@ async def set_poster(request: Request, collection_id: str = _ID,
         if jf.get_item(collection_id).type != "BoxSet":
             raise HTTPException(status_code=400, detail="not a collection")
         jf.upload_image(collection_id, "Primary", data, content_type)
-    _jf_call(ctx, run)
+    await run_in_threadpool(_jf_call, ctx, run)  # blocking server calls, keep the event loop free
     return {"ok": True}
 
 

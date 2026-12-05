@@ -28,12 +28,9 @@ router = APIRouter(prefix="/api", tags=["scans"])
 
 # Fix kinds this API can act on; everything else is informational (the fix
 # lives in Jellyfin/Sonarr/config, or there is deliberately no fix at all).
-# `candidate_picker` (operator-requested 2026-11-10: "try to upgrade low
-# quality artwork") is best-effort, not guaranteed -- the scanner only
-# flags a kind as low-resolution when ranking already preferred it over
-# every other source, so there may genuinely be nothing better. Trying
-# costs nothing but a reshuffle + an apply, so it is still worth doing
-# automatically rather than requiring a manual pick every time.
+# `candidate_picker` is best-effort: the scanner only flags low resolution when
+# ranking already preferred that image, so there may be nothing better; trying
+# costs only a reshuffle + an apply.
 _ACTIONABLE = ("apply_item", "refresh_item", "candidate_picker", "unlock_refresh")
 
 # An apply is one run per item. Fixing a whole library's worth of findings in
@@ -44,13 +41,6 @@ MAX_FIX_ITEMS = 50
 
 class FixRequest(BaseModel):
     finding_ids: List[int]
-
-
-@router.get("/scans")
-def list_scans(ctx: AppContext = Depends(get_ctx),
-               limit: int = Query(default=20, ge=1, le=100)) -> dict:
-    """Scans, newest first."""
-    return {"scans": scan_store.list_scans(ctx.db_path, limit=limit)}
 
 
 @router.get("/scans/latest")
@@ -72,7 +62,7 @@ def latest_scan(ctx: AppContext = Depends(get_ctx)) -> dict:
 @router.post("/scans/{scan_id}/ignore")
 def ignore_findings(scan_id: str, body: FixRequest,
                     ctx: AppContext = Depends(get_ctx)) -> dict:
-    """Hide findings the operator doesn't want fixed -- in this scan and in
+    """Hide findings the user doesn't want fixed -- in this scan and in
     every later one (remembered per item + check). Writes no media."""
     if scan_store.get_scan(ctx.db_path, scan_id) is None:
         raise HTTPException(status_code=404, detail=f"unknown scan {scan_id!r}")
@@ -98,7 +88,7 @@ def get_scan(scan_id: str, ctx: AppContext = Depends(get_ctx)) -> dict:
 
 @router.get("/scans/{scan_id}/stats")
 def scan_stats(scan_id: str, ctx: AppContext = Depends(get_ctx)) -> dict:
-    """S12d: per-library breakdowns gathered by this scan (resolution, HDR,
+    """Per-library breakdowns gathered by this scan (resolution, HDR,
     audio, genre, decade, official rating, type). Empty for scans run
     before statistics existed."""
     if scan_store.get_scan(ctx.db_path, scan_id) is None:
@@ -182,11 +172,9 @@ def fix_findings(scan_id: str, body: FixRequest,
     unlock_rows = [r for r in actionable if r["fix_kind"] == "unlock_refresh"]
     unlock_items = _distinct([r["item_id"] for r in unlock_rows])
 
-    # Distinct items across both kinds: one item with an apply AND a refresh
-    # finding is still one item (the UI batches by item -- counting it twice
-    # here 422'd a 50-item batch as "51 > 50", operator-reported 2026-11-18).
-    # unlock_refresh is not counted: all of it goes to ONE paced background
-    # run (_submit_unlock), however many series -- not a run per item.
+    # Distinct items across both kinds: an item with an apply AND a refresh
+    # finding counts once (the UI batches by item). unlock_refresh is not
+    # counted: it all goes to ONE paced background run (_submit_unlock).
     n_items = len(set(apply_items) | set(refresh_items))
     if n_items > MAX_FIX_ITEMS:
         raise HTTPException(
@@ -205,10 +193,9 @@ def fix_findings(scan_id: str, body: FixRequest,
     fixed_ids: List[int] = []
     no_better: List[int] = []
 
-    # Operator-reported 2026-11-18: "missing artwork" fixes ran an apply that
-    # wrote nothing, and the finding came back every scan -- no source has
-    # that image kind for the title. Check first; report those as no_source
-    # instead of starting an apply that cannot help or stamping them fixed.
+    # "Missing artwork" for a kind no source has: an apply would write
+    # nothing and the finding would return every scan. Check first and report
+    # those as no_source instead of starting an apply or stamping them fixed.
     no_source: List[int] = []
     missing = [r for r in apply_rows
                if r["check_code"].startswith("artwork.missing.") and (r["detail"] or {}).get("kind")]
@@ -256,17 +243,16 @@ def fix_findings(scan_id: str, body: FixRequest,
             jf.close()
 
     if pick_rows:
-        # Operator-reported 2026-11-18: a low-res fix whose sources have
-        # nothing wider re-downloaded the same image (written=0) and the
-        # finding came back every scan. Report those as no_better; do not
-        # reshuffle (a later apply would swap in a random, no-wider image),
-        # apply or stamp them fixed.
+        # A low-res fix whose sources have nothing wider would re-download the
+        # same image and the finding would return. Report those as no_better;
+        # do not reshuffle (a later apply would swap in a random, no-wider
+        # image), apply or stamp them fixed.
         no_better = _pick_better_candidates(ctx, pick_rows)
         pick_rows = [r for r in pick_rows if r["id"] not in no_better]
         apply_items = _distinct([r["item_id"] for r in apply_rows] + [r["item_id"] for r in pick_rows])
 
     if pick_rows:
-        # Same operation the manual "Re-pick" button performs (S9d4a/S9d5):
+        # Same operation the manual "Re-pick" button performs:
         # bump the reshuffle counter and clear the artwork lock for each
         # (item, kind) pair the findings named, so the apply below actually
         # re-resolves the candidate instead of repeating the locked one.
@@ -282,10 +268,9 @@ def fix_findings(scan_id: str, body: FixRequest,
         if kinds_by_item:
             ctx.invalidate_plans()
 
-    # A truncated/unreadable file whose candidate is LOCKED (S9d5) would be
-    # re-fetched from the very same ref forever -- e.g. an .svg logo written
-    # as logo.png before the TMDb source learned to skip those. Drop the lock
-    # so the apply resolves a fresh candidate.
+    # A truncated/unreadable file whose candidate is LOCKED would be
+    # re-fetched from the very same ref forever. Drop the lock so the apply
+    # resolves a fresh candidate.
     relock = [r for r in apply_rows
               if r["check_code"].startswith(("artwork_quality.tiny_file.", "artwork_quality.unreadable."))]
     for r in relock:
@@ -318,7 +303,7 @@ def _pick_better_candidates(ctx: AppContext, pick_rows: List[dict]) -> List[int]
     """For each low-resolution finding, pick a candidate that actually passes.
 
     The reshuffle alone changes nothing under the default ``best_rated``
-    preset (operator-reported 2026-11-16: "try automatic fix" did nothing).
+    preset.
     So: among the item's ranked candidates wider than the current file, take a
     random one of the best-ranked ``top_n`` that meet the scan's width floor
     (else simply the widest), and store it as the item's candidate pick --
@@ -440,7 +425,7 @@ def _distinct(values: List[Optional[str]]) -> List[str]:
 
 
 # ---------------------------------------------------------------------------
-# S15 duplicates: compare (D1), trash + Radarr handover (D2/D3)
+# Duplicates: compare (D1), trash + Radarr handover (D2/D3)
 # ---------------------------------------------------------------------------
 
 class DuplicateCompareIn(BaseModel):
@@ -507,7 +492,7 @@ def preview_duplicate_removal(body: DuplicateRemoveIn, ctx: AppContext = Depends
 
 @router.post("/duplicates/remove")
 def remove_duplicate(body: DuplicateRemoveIn, ctx: AppContext = Depends(get_ctx)) -> dict:
-    """S15 D2/D3: move the file to the trash and hand Radarr over to the kept copy.
+    """D2/D3: move the file to the trash and hand Radarr over to the kept copy.
 
     Re-runs every check; the preview's token and the typed confirmation must
     match ("yes"). Takes the single run slot so no apply writes into the folder meanwhile.
@@ -554,7 +539,12 @@ def remove_duplicate(body: DuplicateRemoveIn, ctx: AppContext = Depends(get_ctx)
 @router.get("/duplicates/trash")
 def duplicate_trash(ctx: AppContext = Depends(get_ctx)) -> dict:
     from finmeta.engine.dup_trash import RETENTION_DAYS, list_entries, purge_expired
-    purge_expired(ctx.config_dir)
+    run_id = f"run-{int(time.time())}-trash-sweep"
+    if ctx.claim_run(run_id, action="duplicates"):  # busy: purge on a later visit, never mid-restore
+        try:
+            purge_expired(ctx.config_dir)
+        finally:
+            ctx.release_run(run_id)
     return {"entries": list_entries(ctx.config_dir), "retention_days": RETENTION_DAYS}
 
 

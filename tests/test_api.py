@@ -6,18 +6,11 @@ Metadata-only FileWrites keep the apply path simple.
 """
 from __future__ import annotations
 
-import json
-import os
-import time
-from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 import pytest
-import yaml
 
 from finmeta.api import AppContext, create_app
 from finmeta.api.proxy import encode_token, decode_token
-from finmeta.config.models import Config
 from finmeta.engine.plan import FileWrite, ItemPlan, WritePlan
 from finmeta.sources.candidate import Candidate
 from fastapi.testclient import TestClient
@@ -135,7 +128,7 @@ def test_health(client):
     assert r.status_code == 200
     body = r.json()
     assert body["status"] == "ok"
-    assert body["version"] == "2.4.3"
+    assert body["version"] == "2.5.0"
     assert body["dry_run"] is True
     assert body["active_run"] is None
     assert body["active_run_scope"] is None
@@ -174,51 +167,9 @@ def test_libraries(client):
     assert "backdrop" in movies["artwork_enabled"]
 
 
-def test_library_items(client):
-    r = client.get("/api/libraries/Movies/items")
-    assert r.status_code == 200
-    body = r.json()
-    assert body["library"] == "Movies"
-    assert len(body["items"]) == 1
-    item = body["items"][0]
-    assert item["item_id"] == "item-1"
-    assert item["item_name"] == "Movie 1"
-    assert item["tmdb_id"] == 42
-    assert item["status"] == "changes"  # metadata file is "create"
-    assert item["diff"]["create"] == 1
-
-
 def test_library_items_unknown(client):
-    r = client.get("/api/libraries/Nonexistent/items")
+    r = client.get("/api/libraries/Nonexistent/items/light")
     assert r.status_code == 404
-
-
-def test_library_items_defaults_to_a_bounded_limit(tmp_config):
-    """Audit 2026-11-11 "C5": GET .../items with no `limit` query param
-    used to reach plan_builder.build_plan as limit=None, which fetches
-    the WHOLE library (jf.iter_items, no Jellyfin-side Limit) synchronously
-    inside the request thread -- ~7s/item cold. It must now reach
-    build_plan as a bounded int (matching /items/light's own default)
-    even when the caller omits the param entirely."""
-    seen_limit = {}
-
-    def _spy_plan(cfg, jf, tmdb, sources, library=None, item_id=None,
-                  config_dir=None, **kwargs):
-        seen_limit["limit"] = kwargs.get("limit")
-        return _fake_plan(cfg, jf, tmdb, sources, library=library,
-                          item_id=item_id, config_dir=config_dir, **kwargs)
-
-    ctx = AppContext(
-        str(tmp_config / "config.yml"), config_dir=str(tmp_config),
-        db_path=str(tmp_config / "jobs.db"),
-        overrides_path=str(tmp_config / "overrides.db"),
-        plan_builder=_spy_plan, candidates_provider=_fake_candidates,
-    )
-    with TestClient(create_app(ctx)) as c:
-        r = c.get("/api/libraries/Movies/items")
-    assert r.status_code == 200
-    assert seen_limit["limit"] == 100
-    assert seen_limit["limit"] is not None
 
 
 def test_item_plan(client):
@@ -619,11 +570,6 @@ def test_skip_kind_removes_row_from_plan(client, context):
     r = client.get("/api/items/item-1/plan")
     assert r.json()["files"] == []
     assert r.json()["status"] == "empty"
-    # library view agrees (diff counts recomputed)
-    r = client.get("/api/libraries/Movies/items")
-    item = next(i for i in r.json()["items"] if i["item_id"] == "item-1")
-    assert item["files"] == []
-    assert item["status"] == "empty"
 
     # unskip -> row comes back
     r = client.delete("/api/items/item-1/skip-kinds/metadata")
@@ -818,7 +764,6 @@ def test_run_invalid_action(client):
     assert r.status_code == 422
 
 
-
 # test_runs_list / test_run_undo_no_manifest / test_run_undo_with_manifest were
 # removed with GET /api/runs and POST /api/runs/undo themselves (2026-10-22,
 # operator request -- see docs/SECURITY_REVIEW.md "D2"). Undo as a FEATURE is
@@ -863,21 +808,19 @@ def test_logs_export_redacts_secrets_and_includes_run_content(client, context):
     assert "upstream call failed with key=" in r.text
 
 
-
-
 # ---------------------------------------------------------------------------
 # plan cache invalidation
 # ---------------------------------------------------------------------------
 
 def test_plan_cache_invalidation_on_override(client, context):
     # First call populates cache
-    r1 = client.get("/api/libraries/Movies/items")
+    r1 = client.get("/api/items/item-1/plan")
     assert r1.status_code == 200
     # Setting an override invalidates the plan cache
     client.put("/api/items/item-1/candidates",
                json={"kind": "poster", "ref": "/tmp/new-ref.jpg"})
     # Next call should rebuild (still works)
-    r2 = client.get("/api/libraries/Movies/items")
+    r2 = client.get("/api/items/item-1/plan")
     assert r2.status_code == 200
 
 
@@ -1017,7 +960,11 @@ def test_library_items_flags_invalid_instance_ref(client, context):
         "radarr": [],
     }
     context.put_config(__import__("yaml").safe_dump(bad))
-    body = client.get("/api/libraries/Movies/items").json()
+    from unittest.mock import MagicMock
+    mock_jf = MagicMock()
+    mock_jf.get_library.return_value = None  # header fields come from config
+    context.make_jellyfin = lambda cfg=None: mock_jf
+    body = client.get("/api/libraries/Movies/items/light").json()
     inst = body["media_apps"]["sonarr"][0]
     assert inst["name"] == "Sonarr"
     assert inst["api_key_valid"] is False
