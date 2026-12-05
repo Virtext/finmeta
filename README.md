@@ -11,8 +11,10 @@ plan/apply control.
 
 **Emby** is supported because its API is close enough to Jellyfin's to share
 the same code path. **Silo** support was added later, because it is a
-promising open-source media server. It has its own integration against Silo's
-own API, not a Jellyfin emulation layer.
+promising open-source media server. Finmeta reads Silo's library through its
+Jellyfin-compatible API and uses Silo's own `/api/v2` for real file paths,
+refresh and collections. Playlists, item image upload and webhooks are not
+available on Silo yet. See [`docs/SERVER_CAPABILITIES.md`](docs/SERVER_CAPABILITIES.md).
 
 Finmeta connects to one media server at a time.
 
@@ -26,7 +28,7 @@ Finmeta connects to one media server at a time.
 | Server | Status |
 |---|---|
 | [Jellyfin](https://jellyfin.org) | Primary — what Finmeta was designed for |
-| [Silo](https://github.com/Silo-Server/silo-server) | Supported — added later, native integration against Silo's own API |
+| [Silo](https://github.com/Silo-Server/silo-server) | Supported — added later; Jellyfin-compatible API plus Silo's own `/api/v2`. No playlists or webhooks yet |
 | [Emby](https://emby.media) | Supported — shares the Jellyfin code path |
 | Plex and other closed platforms | Not supported, and not planned |
 
@@ -99,8 +101,8 @@ the `assets/packs/` folder inside wherever you mounted Finmeta's config volume i
   curated lists) plus an "Adaptive Seasonal Collections" toggle that
   mirrors Kometa's own seasonal calendar (Halloween, Christmas, etc.).
 - **Trending & TV status** via MDBList and Sonarr/Radarr integration.
-- **Playlists**, theme music management, and a scheduler for unattended
-  runs.
+- **Playlists** (not on Silo), theme music management, and a scheduler for
+  unattended runs.
 - **Library health scanner** — one read-only pass reports missing artwork,
   posters Jellyfin has not picked up, items it never probed, resolution/HDR
   information that disagrees with the filename, low-resolution or unreadable
