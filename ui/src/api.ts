@@ -47,6 +47,11 @@ async function j<T>(path: string, init?: RequestInit): Promise<T> {
 const enc = (s: string) => encodeURIComponent(s);
 
 export const getLibraries = () => j<LibrariesResp>('/api/libraries');
+// 2.5.2: adds the server's new movie/TV libraries to config, switched off.
+// Never throws: a server that is not set up yet must not break the page.
+export const syncLibraries = () =>
+  j<{ added: string[]; error: string | null }>('/api/libraries/sync', { method: 'POST' })
+    .catch(() => ({ added: [] as string[], error: null }));
 export const getItemsLight = (
   lib: string, opts?: { limit?: number; offset?: number; search?: string; sort?: string; order?: 'asc' | 'desc' },
 ) => {

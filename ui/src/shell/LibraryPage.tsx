@@ -3,7 +3,8 @@ import {
   Badge, Button, Checkbox, EmptyState, ErrorState, PageHeader, PosterCard, Select, Skeleton, useToast,
 } from '../ui';
 import {
-  bulkRun, getItemsLight, getLibraries, getPlan, itemImageUrl, pollJob, reshuffleItem, startRun, TERMINAL_STATUSES,
+  bulkRun, getItemsLight, getLibraries, getPlan, itemImageUrl, pollJob, reshuffleItem, startRun, syncLibraries,
+  TERMINAL_STATUSES,
 } from '../api';
 import type { BulkRunResultEntry } from '../api';
 import PreviewPane from '../components/PreviewPane';
@@ -35,14 +36,25 @@ function parsePath(path: string): ParsedPath {
 function LibraryPicker(): React.ReactElement {
   const [libs, setLibs] = useState<LibraryView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   useEffect(() => {
-    getLibraries().then((r) => setLibs(r.libraries)).catch((e) => setError(e.message));
+    // New movie/TV libraries on the server are added (switched off) first.
+    syncLibraries()
+      .then((s) => { setSyncError(s.error); return getLibraries(); })
+      .then((r) => setLibs(r.libraries)).catch((e) => setError(e.message));
   }, []);
 
   if (error) return <ErrorState title="Could not load libraries" description={error} />;
   if (!libs) return <Skeleton height={80} />;
-  if (libs.length === 0) return <EmptyState icon="library" title="No libraries configured" />;
+  if (libs.length === 0) {
+    return (
+      <EmptyState icon="library" title="No libraries yet"
+        description={'Connect your media server in Settings › General. Its movie and TV libraries then show up here.'
+          + (syncError ? ` (Server not reachable: ${syncError})` : '')}
+        action={<Button onClick={() => navigate('/settings')}>Open Settings</Button>} />
+    );
+  }
 
   return (
     <div className="fm-grid-3">
@@ -54,7 +66,9 @@ function LibraryPicker(): React.ReactElement {
           onClick={() => navigate(`/library/${encodeURIComponent(l.name)}`)}
         >
           <div style={{ fontWeight: 600, marginBottom: 4 }}>{l.name}</div>
-          <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-faint)' }}>{l.type}</div>
+          <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-faint)' }}>
+            {l.type}{l.enabled ? '' : ' · off: Finmeta writes nothing here until you turn it on in Profiles'}
+          </div>
         </button>
       ))}
     </div>

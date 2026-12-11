@@ -6,7 +6,7 @@
 // S9d4c: packs + Kometa import moved to the Overlays tab (OverlaysEditor.tsx)
 // so they sit next to the profile they apply to instead of a separate tab.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getJellyfinLibraries, getConfig, putConfig, runPosterRotationNow, rebuildPosters, startRun, pollJob, TERMINAL_STATUSES } from '../api';
+import { getJellyfinLibraries, getConfig, putConfig, syncLibraries, runPosterRotationNow, rebuildPosters, startRun, pollJob, TERMINAL_STATUSES } from '../api';
 import type { JfLibrary } from '../api';
 import * as YAML from 'js-yaml';
 import { downloadProfile, pickFile, profileMatchesLibrary, readProfileFile } from '../profileFile';
@@ -59,6 +59,7 @@ export default function ProfilesPanel({ onSaved, onEditInOverlays }: Props) {
 
   const load = useCallback(async () => {
     try {
+      await syncLibraries();  // new server libraries show up here, switched off
       const [d, c] = await Promise.all([getJellyfinLibraries(), getConfig()]);
       setJlibs(d.libraries ?? []);
       setProfiles((c.parsed?.overlays?.profiles as Record<string, any>) ?? {});
@@ -471,10 +472,10 @@ export default function ProfilesPanel({ onSaved, onEditInOverlays }: Props) {
                 <td>{l.name} <span className="field-hint muted">({l.collection_type})</span></td>
                 <td>
                   <label className="pack-cat"
-                         title={l.configured ? 'Turn this library on/off for Finmeta (master switch)' : 'Add this library in the Advanced tab first'}>
+                         title={l.configured ? 'Turn this library on/off for Finmeta (master switch)' : 'Finmeta manages movie and TV libraries only'}>
                     <input type="checkbox" disabled={!l.configured || busy} checked={!!l.enabled}
                            onChange={(e) => void setEnabled(l.name, e.target.checked)} />
-                    {l.configured ? (l.enabled ? 'enabled' : 'disabled') : 'not in config'}
+                    {l.configured ? (l.enabled ? 'enabled' : 'off') : 'not a movie or TV library'}
                   </label>
                 </td>
                 <td>
@@ -482,7 +483,7 @@ export default function ProfilesPanel({ onSaved, onEditInOverlays }: Props) {
                     value={assignments[l.name] ?? ''}
                     disabled={!l.configured || busy}
                     onChange={(e) => void assign(l.name, e.target.value || null)}
-                    title={l.configured ? 'Assign a profile to this library' : 'Add this library in the Advanced tab first'}>
+                    title={l.configured ? 'Assign a profile to this library' : 'Finmeta manages movie and TV libraries only'}>
                     <option value="">(none)</option>
                     {names.map((n) => <option key={n} value={n}>{n}</option>)}
                   </select>
@@ -558,7 +559,7 @@ export default function ProfilesPanel({ onSaved, onEditInOverlays }: Props) {
                 <td>
                   {kinds.map((kind) => (
                     <label key={kind} className="pack-cat"
-                           title={l.configured ? `Write ${kind} for this library` : 'Add this library in the Advanced tab first'}>
+                           title={l.configured ? `Write ${kind} for this library` : 'Finmeta manages movie and TV libraries only'}>
                       <input type="checkbox" disabled={!l.configured || busy}
                              checked={!!current[kind]}
                              onChange={(e) => void toggleArtworkKind(l.name, kind, e.target.checked)} />
@@ -598,7 +599,7 @@ export default function ProfilesPanel({ onSaved, onEditInOverlays }: Props) {
                       void setArtworkSelection(l.name,
                         v === 'inherit' ? null : { preset: v, top_n: ov?.top_n ?? 3 });
                     }}
-                    title={l.configured ? 'Override the global artwork selection preset' : 'Add this library in the Advanced tab first'}>
+                    title={l.configured ? 'Override the global artwork selection preset' : 'Finmeta manages movie and TV libraries only'}>
                     <option value="inherit">inherit</option>
                     <option value="best_rated">best_rated</option>
                     <option value="random_top_n">random_top_n</option>

@@ -16,6 +16,7 @@ from finmeta.jellyfin_client.client import JellyfinError
 from finmeta.api.deps import get_ctx
 from finmeta.api.run_service import submit_run
 from finmeta.api.state import AppContext
+from finmeta.config.loading import ConfigError
 from finmeta.config.secretspec import valid_api_key_ref
 
 router = APIRouter(prefix="/api", tags=["core"])
@@ -85,6 +86,7 @@ def libraries(ctx: AppContext = Depends(get_ctx)) -> dict:
         overlay_elements = _profile_overlay_names(lib, cfg)
         out.append({
             "name": name, "type": lib.type,
+            "enabled": lib.enabled,
             "metadata": lib.metadata.enabled,
             "theme_song": lib.theme_song,
             "overlays": list(lib.overlays),
@@ -126,6 +128,42 @@ def jellyfin_libraries(ctx: AppContext = Depends(get_ctx)) -> dict:
     finally:
         jf.close()
     return {"libraries": libs}
+
+
+@router.post("/libraries/sync")
+def sync_libraries(ctx: AppContext = Depends(get_ctx)) -> dict:
+    """Add the server's movie and TV libraries that config lacks, switched off.
+
+    A fresh install starts with no libraries and the UI had no way to add one.
+    Jellyfin, Emby and Silo all report movie/TV libraries as ``movies`` /
+    ``tvshows``, the same values as a library's ``type``. Existing entries are
+    never changed, so a library the user switched off stays off. No server
+    set up yet is not an error: nothing is added and the page loads."""
+    import yaml
+    if ctx.config_error:
+        return {"added": [], "error": "config could not be loaded"}
+    jf = ctx.make_jellyfin(ctx.config)
+    try:
+        server_libs = jf.get_libraries()
+    except Exception as exc:  # noqa: BLE001 -- not connected yet, bad key, ...
+        return {"added": [], "error": ctx.redact(str(exc))}
+    finally:
+        jf.close()
+    new = {lib.name: lib.collection_type for lib in server_libs
+           if lib.collection_type in ("movies", "tvshows")
+           and lib.name not in ctx.config.libraries}
+    if not new:
+        return {"added": [], "error": None}
+    data = yaml.safe_load(ctx.config_path.read_text()) or {}
+    libs = data.get("libraries") or {}
+    for name, kind in new.items():
+        libs.setdefault(name, {"type": kind, "enabled": False})
+    data["libraries"] = libs
+    try:
+        ctx.put_config(yaml.safe_dump(data, sort_keys=True, default_flow_style=False))
+    except ConfigError as exc:
+        return {"added": [], "error": str(exc)}
+    return {"added": sorted(new), "error": None}
 
 
 def _jellyfin_502_detail(exc: Exception) -> str:

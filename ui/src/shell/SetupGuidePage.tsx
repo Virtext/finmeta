@@ -128,7 +128,7 @@ export function SetupGuidePage(): React.ReactElement {
       </Step>
 
       <Step n={4} title="Choose libraries">
-        <p>Every library starts unmanaged. In <Go to="/profiles">Profiles</Go>, switch
+        <p>Your server's movie and TV libraries are added on their own, switched off. In <Go to="/profiles">Profiles</Go>, switch
           {' '}<strong>Managed by Finmeta</strong> on for one small library first, and pick an
           overlay profile for it (or none).</p>
       </Step>

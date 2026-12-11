@@ -158,10 +158,9 @@ cause of almost every "nothing happens" report** (see
 [Troubleshooting](#troubleshooting) below for the exact symptoms):
 
 1. **Connect your Jellyfin server** (Settings → General) — URL and API key.
-2. **Add and enable each library** you want Finmeta to touch (Settings →
-   Libraries). This is not automatic: `libraries: {}` is the shipped
-   default, and a library you don't explicitly add+enable here is never
-   read or written to — it won't even appear as a tab on the main screen.
+2. **Turn on each library** you want Finmeta to touch (Profiles → Managed
+   by Finmeta). Your server's movie and TV libraries are added on their
+   own, switched off; a library you don't turn on is never written to.
 3. **Set `path_mappings`** (Settings → General) to translate the folder
    paths *Jellyfin itself reports* for your libraries into paths Finmeta
    can actually read/write on disk — see the box below.

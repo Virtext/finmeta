@@ -51,6 +51,7 @@ export interface ItemLightView {
 export interface LibraryView {
   name: string;
   type: string;
+  enabled: boolean;
   metadata: boolean;
   theme_song: boolean;
   overlays: string[];

@@ -6,6 +6,14 @@ built from this file, and a matching Docker image: `ghcr.io/virtext/finmeta:<ver
 
 ## [Unreleased]
 
+## [2.5.2] - 2026-12-11
+
+> Your server's libraries show up in Finmeta by themselves.
+
+### Changed
+- **Movie and TV libraries are added automatically.** A fresh install had no libraries and no way in the interface to add one, so the Library page stayed empty. Finmeta now adds every movie and TV library your Jellyfin, Emby or Silo server has, switched off: nothing is written to a library until you turn it on in Profiles → Managed by Finmeta. A library you leave off stays off, and new libraries on the server show up the next time you open Library or Profiles. Music, collections and playlists are not added.
+- The Library page says when a library is off, and with no libraries it tells you to connect your media server first.
+
 ## [2.5.1] - 2026-12-11
 
 > Path detection works the same on Jellyfin, Emby and Silo, and the Unraid template is ready for Community Applications.
