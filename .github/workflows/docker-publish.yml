@@ -3,6 +3,9 @@ name: Publish Docker image
 on:
   push:
     branches: [main]
+    # Docs-only pushes would rebuild an identical image and move `latest`,
+    # so Unraid shows "update available" for nothing. Tag pushes ignore this.
+    paths-ignore: ["README.md", "docs/**", "unraid/**", "ca_profile.xml"]
     tags: ["v*"]
 
 permissions:

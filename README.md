@@ -84,6 +84,10 @@ defaults, but Finmeta does not import a Kometa `config.yml` or any other
 Kometa configuration — image packs are placed by hand under
 the `assets/packs/` folder inside wherever you mounted Finmeta's config volume in Docker (not this repo's own `config/`).
 
+Finmeta is an independent project. It is not affiliated with, endorsed by
+or supported by Kometa or the Kometa team; please don't take Finmeta
+questions to Kometa's support channels.
+
 ## Features
 
 - **Plan first, apply second** — every change is computed as a reviewable
@@ -226,14 +230,22 @@ you provide them via environment variables or the UI on first run.
 Three setup mistakes cause nearly everything reported as "it's not
 working" — match your symptom below before looking anywhere else.
 
-### Nothing shows up on the main screen — no library tabs at all
+### The Library page is empty, or a library is marked "off"
 
-The library isn't added/enabled in Finmeta's config yet. `libraries: {}`
-is the shipped default; nothing is read or written for a library until
-you explicitly add it. **Fix:** Settings → Libraries → add the library
-(Finmeta reads the real list from your Jellyfin server) and make sure its
-`enabled` switch is on. This is a one-time per-library setup step, not
-something `path_mappings` or the Jellyfin connection handles for you.
+Finmeta adds your server's movie and TV libraries by itself, switched off,
+the first time you open Library or Profiles after connecting the server.
+An empty page means Finmeta can't reach the server yet: check the URL and
+API key in Settings → General. A library marked "off" is never written
+to. **Fix:** Profiles → turn **Managed by Finmeta** on for it.
+
+### Plex shows badges twice (Plex, Kometa and Finmeta on the same folders)
+
+Finmeta writes its posters, with the overlay badges drawn in, as files
+next to your media (`poster.jpg` and friends). If Plex reads the same
+folders with local media assets on, it shows Finmeta's poster, and Kometa
+then puts its own badges on top. **Fix:** don't point Finmeta's overlays
+at folders Plex and Kometa also manage, or turn off "Use local assets" in
+that Plex library's advanced settings.
 
 ### A library tab shows up, but every item has no poster/metadata — and no error
 
