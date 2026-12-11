@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<CommunityApplications>
+  <Profile>Finmeta: a metadata, artwork, overlay and collection manager for Jellyfin, Emby and Silo. This repository holds the Finmeta source code and its Unraid template. For help, open an issue on GitHub.</Profile>
+  <Icon>https://raw.githubusercontent.com/Virtext/finmeta/main/ui/public/favicon.png</Icon>
+  <WebPage>https://github.com/Virtext/finmeta</WebPage>
+</CommunityApplications>
