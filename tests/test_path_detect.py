@@ -91,9 +91,12 @@ class FakeServer:
         self._libs = libs  # name -> (path or None, size or None)
 
     def get_libraries(self):
-        return [SimpleNamespace(name=n, item_id=f"lib-{n}") for n in self._libs]
+        types = {"Playlists": "playlists", "Collections": "boxsets"}
+        return [SimpleNamespace(name=n, item_id=f"lib-{n}", collection_type=types.get(n, ""))
+                for n in self._libs]
 
     def get_items_page(self, *, parent_id, **kw):
+        self.fields = kw.get("fields")
         path, _ = self._libs[parent_id[4:]]
         items = [SimpleNamespace(id=f"item-{parent_id}", path=path)] if path else []
         return SimpleNamespace(items=items, total=len(items))
@@ -122,6 +125,29 @@ def test_detect_statuses(tmp_path):
     assert mapped.is_file()
     assert rows["Empty"]["status"] == "no_items"
     assert rows["Gone"]["status"] == "not_found"
+
+
+def test_detect_skips_playlist_and_collection_libraries(tmp_path):
+    """Emby lists its playlists as a library whose items are .m3u files in the
+    server's own config dir, and a collections (boxsets) library has no files
+    of its own: neither is a media share, so no row for them."""
+    data = tmp_path / "data"
+    _file(data / "Movies" / "A (2000)" / "a.mkv", size=9)
+    server = FakeServer({
+        "Films": ("/media/Movies/A (2000)/a.mkv", 9),
+        "Playlists": ("/config/data/userplaylists/Night [playlist]/Night.m3u", 1),
+        "Collections": (None, None),
+    })
+    rows = detect(server, PathMapper.from_config([]), mounts=[str(data)])
+    assert [r["library"] for r in rows] == ["Films"]
+
+
+def test_detect_asks_for_provider_ids():
+    """Silo's client looks up a movie's real path by its provider ids; asked
+    for Path alone, every Silo movie library came back "no items"."""
+    server = FakeServer({"Films": (None, None)})
+    detect(server, PathMapper.from_config([]), mounts=[])
+    assert "ProviderIds" in server.fields.split(",")
 
 
 def test_detect_route(client, context, tmp_path, monkeypatch):

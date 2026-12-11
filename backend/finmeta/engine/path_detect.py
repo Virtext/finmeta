@@ -114,6 +114,10 @@ def detect(server: Any, mapper: Any, *, mounts: Sequence[str],
     deadline = time.monotonic() + timeout
     rows: List[Dict[str, Any]] = []
     for lib in server.get_libraries():
+        # Collections and playlists hold no media files of their own (Emby's
+        # playlists are .m3u files in the server's config dir): nothing to map.
+        if (lib.collection_type or "").lower() in ("boxsets", "playlists"):
+            continue
         row: Dict[str, Any] = {"library": lib.name, "server_path": None,
                                "status": "no_items", "suggestion": None,
                                "size_checked": False}
@@ -121,7 +125,9 @@ def detect(server: Any, mapper: Any, *, mounts: Sequence[str],
         try:
             page = server.get_items_page(
                 parent_id=lib.item_id, recursive=True,
-                include_item_types=["Movie", "Episode"], fields="Path", limit=1)
+                include_item_types=["Movie", "Episode"],
+                # Silo finds a movie's real path by its provider ids; without them: no path.
+                fields="Path,ProviderIds", limit=1)
         except Exception:  # noqa: BLE001 -- one library must not stop the others
             row["status"] = "error"
             continue

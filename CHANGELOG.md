@@ -6,6 +6,19 @@ built from this file, and a matching Docker image: `ghcr.io/virtext/finmeta:<ver
 
 ## [Unreleased]
 
+## [2.5.1] - 2026-12-11
+
+> Path detection works the same on Jellyfin, Emby and Silo, and the Unraid template is ready for Community Applications.
+
+### Fixed
+- **Detect found no movies on Silo.** Settings → General → Detect asked Silo for movies without their provider ids, which Finmeta needs to find a Silo movie's real file. Every Silo movie library showed "No movie or episode file to test with". Movies are now found like episodes.
+- **Detect listed playlists and collections.** Emby's playlist library always showed "Not found under Finmeta's mounts" (its files are in Emby's own config folder), and collection libraries showed "No movie or episode file". Neither holds media files, so Detect now leaves them out on every server.
+
+### Unraid
+- **The template runs as 99:100.** The image's default user could not write the appdata folder Unraid creates, so a fresh install stopped at startup.
+- Template texts now match what Finmeta does: an empty `FINMETA_SECRET_KEY` stores API keys in plain text (with a warning), and the first visit asks for an admin password. The fixed `TZ` is gone; Unraid sets it.
+- `ca_profile.xml` added for the Community Applications listing.
+
 ## [2.5.0] - 2026-12-05
 
 > The classic interface is gone, and a round of fixes makes collections, backups, undo and schedules safer.
