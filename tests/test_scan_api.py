@@ -635,6 +635,36 @@ def test_low_resolution_with_nothing_wider_is_not_applied_or_stamped(ctx_factory
     assert not rows[0]["fixed_at"]
 
 
+def test_low_resolution_with_nothing_wider_is_not_reported_by_later_scans(ctx_factory):
+    """Operator-requested 2026-12-12: old titles whose sources have nothing
+    larger came back every scan. A no_better result is now remembered as
+    ignored (same per item+check store as the Ignore button), so the next scan
+    skips it; this scan keeps its row and a wider-able finding is untouched."""
+    from finmeta.sources.candidate import Candidate
+
+    def low(item, kind, width, floor):
+        return Finding(library="Movies", check_code=f"artwork_quality.low_resolution.{kind}",
+                       severity="warning", item_id=item, item_name=item, media_type="movie",
+                       fix_kind="candidate_picker",
+                       detail={"kind": kind, "width": width, "floor": floor})
+
+    ctx = ctx_factory(dry_run=False)
+    ctx._candidates_provider = lambda item, *a: (
+        {"backdrop": [Candidate(kind="backdrop", source="tmdb", width=1280, height=720,
+                                ref="https://image.tmdb.org/t/p/original/b.jpg")]}, 1)
+    scan_id, rows = _seed(ctx, [low("item-1", "backdrop", 1280, 1920)])
+    with _client(ctx) as client:
+        body = client.post(f"/api/scans/{scan_id}/fix",
+                           json={"finding_ids": [rows[0]["id"]]}).json()
+    assert body["no_better"] == [rows[0]["id"]]
+    assert len(scan_store.list_findings(ctx.db_path, scan_id)[0]) == 1
+    assert scan_store.count_ignores(ctx.db_path) == 1
+    # next scan: the same finding is skipped, another kind on the item is not
+    _, later = _seed(ctx, [low("item-1", "backdrop", 1280, 1920),
+                           low("item-1", "poster", 500, 680)], scan_id="scan-2")
+    assert [r["check_code"] for r in later] == ["artwork_quality.low_resolution.poster"]
+
+
 def test_unreadable_artwork_fix_drops_the_lock_on_the_bad_candidate(ctx_factory):
     ctx = ctx_factory(dry_run=False)
     ctx.overrides.set_lock("item-1", "logo", "https://image.tmdb.org/t/p/original/x.svg", "0" * 64)

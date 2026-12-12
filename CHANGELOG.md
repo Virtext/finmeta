@@ -4,7 +4,26 @@ What changed in each Finmeta release, written for the people running it.
 Each version also has a page under [Releases](https://github.com/Virtext/finmeta/releases),
 built from this file, and a matching Docker image: `ghcr.io/virtext/finmeta:<version>`.
 
-## [Unreleased]
+## [2.5.3] - 2026-12-12
+
+> Badges on the current season's poster, a live Activity page, much faster runs when MDBList's limit is used up, and far fewer artwork quality warnings.
+
+### New
+- **Badges on the current season's poster.** "Recently added" in Jellyfin and Silo shows a new episode with its season's poster, so it had no badges. Tick `season_badges` for a TV library in Profiles and Finmeta draws the show's badges on the newest season's poster of shows that are still airing: one extra file per airing show. When the show moves on to a new season or ends, or you untick it, the season poster gets its original back.
+- **The Activity page updates by itself.** While a run is going, the page refreshes every few seconds, shows how far it has got ("35/120 done"), and an open log of that run fills in as it goes. When nothing runs, it checks only every 30 seconds.
+
+### Improved
+- **Much faster runs when MDBList's daily limit is reached.** Every title waited a second for an MDBList answer that was always "limit exceeded", so most of an apply was spent waiting. After three such answers in a row Finmeta skips MDBList until midnight UTC, and the run log says so. Movies went from about 1 s to about 0.1 s per title in our test.
+- **MDBList ratings are kept longer.** Ratings are cached for 30-45 days (spread per title, so they don't all expire on the same day), and titles MDBList doesn't know are not asked about again for a day. A small daily quota now fills the cache over a few days instead of being spent on the same titles every week.
+- Apply runs now show provider warnings in their log, like plan runs.
+- **Fewer artwork quality warnings for older titles.** When "Try to upgrade" finds no larger image at any source, the warning is not reported again by later scans (it goes on the ignore list; "Clear ignores" brings it back). The default minimum backdrop width is now 1280 px instead of 1920, because older titles often have nothing wider. An existing config keeps its own value: set it under Settings → Scan.
+- **The Artwork page shows one row per title.** A title with both a low-resolution poster and backdrop used to get two rows with two identical buttons; now both problems are listed in one row with one button.
+
+### Fixed
+- **Logged out every few minutes with two Finmeta installs on one machine.** Browsers share cookies between ports, so logging in to Finmeta on one port logged you out of Finmeta on another. The login cookie now carries the port (`finmeta_session_8766`), so each install keeps its own login. You log in once more after updating.
+- **Silo: adding a series to a collection that started with movies failed** with "Item not found in collection libraries". Finmeta now adds the series' library to the collection first.
+- **Two "Try to upgrade" buttons on each low-resolution finding in Health.** The second one opens the artwork picker, and is now labelled "Pick artwork…".
+- The Artwork page had a checkbox on every row that did nothing. It is gone.
 
 ## [2.5.2] - 2026-12-11
 

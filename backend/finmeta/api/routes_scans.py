@@ -246,8 +246,12 @@ def fix_findings(scan_id: str, body: FixRequest,
         # A low-res fix whose sources have nothing wider would re-download the
         # same image and the finding would return. Report those as no_better;
         # do not reshuffle (a later apply would swap in a random, no-wider
-        # image), apply or stamp them fixed.
+        # image), apply or stamp them fixed. Remember them as ignored so later
+        # scans stop reporting what no source can fix (old titles); "clear
+        # ignores" brings them back.
         no_better = _pick_better_candidates(ctx, pick_rows)
+        if no_better:
+            scan_store.ignore_findings(ctx.db_path, scan_id, no_better, drop_rows=False)
         pick_rows = [r for r in pick_rows if r["id"] not in no_better]
         apply_items = _distinct([r["item_id"] for r in apply_rows] + [r["item_id"] for r in pick_rows])
 

@@ -106,6 +106,9 @@ Level B -- collections (2026-12-02, measured against `finmeta-silo`):
 - Members: `PUT /admin/collections/{id}/items/{content_id}` `{"position": n}` (204),
   `DELETE …/items/{content_id}`, `GET …/items` (`media_item_id` = content id, cursor paging).
   `SiloClient` maps them to compat ids, so the engine never sees content ids.
+- A member must sit in one of the collection's `library_ids` (else 404 "Item not found in
+  collection libraries"). `add_to_collection` first widens them with `PATCH /admin/collections/{id}`
+  `{"library_ids": [...]}` + `If-Match` (ETag and current `library_ids` from `GET …/{id}`).
 - Delete: `DELETE /admin/collections/{id}` needs `If-Match` with the ETag from `GET …/{id}`.
 - Poster: `PUT /admin/collections/{id}/poster`, multipart field `image`.
 

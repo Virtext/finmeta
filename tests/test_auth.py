@@ -196,3 +196,35 @@ def test_password_change_ends_every_other_session(auth_client, auth_ctx):
     assert r.status_code == 200
     assert not auth_ctx.sessions.valid(other)
     assert auth_client.get("/api/config").status_code == 200   # the one that changed it stays in
+
+
+def test_cookie_name_follows_the_port_the_browser_used():
+    from types import SimpleNamespace
+
+    from finmeta.api.auth import cookie_name
+
+    def req(host):
+        return SimpleNamespace(headers={"host": host} if host is not None else {})
+    assert cookie_name(req("192.0.2.10:8766")) == "finmeta_session_8766"
+    assert cookie_name(req("[::1]:8675")) == "finmeta_session_8675"
+    assert cookie_name(req("finmeta.example.com")) == "finmeta_session"
+    assert cookie_name(req("[::1]")) == "finmeta_session"
+    assert cookie_name(req(None)) == "finmeta_session"
+
+
+def test_two_installs_on_one_host_keep_their_own_session(auth_ctx):
+    """Browsers share cookies across ports: one fixed name let a login on
+    :8675 log :8766 out (operator report 2026-12-12)."""
+    auth_ctx.auth.set_password("hunter22")
+    app = create_app(auth_ctx)
+    with TestClient(app, base_url="http://box:8766") as a, \
+         TestClient(app, base_url="http://box:8675") as b:
+        assert a.post("/api/auth/login", json={"password": "hunter22"}).status_code == 200
+        assert "finmeta_session_8766" in a.cookies
+        # The other port's install, with the same browser jar, sends a cookie
+        # of its own name -- this one's session is not read or replaced.
+        b.cookies.set("finmeta_session_8766", a.cookies["finmeta_session_8766"])
+        assert b.get("/api/config").status_code == 401
+        assert a.get("/api/config").status_code == 200
+        assert a.post("/api/auth/logout").status_code == 200
+        assert a.get("/api/config").status_code == 401

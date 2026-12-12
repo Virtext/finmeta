@@ -13,8 +13,21 @@ interface Props {
 }
 
 const PAGE_SIZE = 50;
+/** Poll fast while a run is active, slowly when idle: a schedule or a
+ *  webhook can still start a run without this browser doing anything. */
 const POLL_MS = 3000;
+const IDLE_POLL_MS = 30000;
 const RUNNING = new Set(['running']);
+
+/** "apply progress 35/120" -> "35/120" from the newest progress line, or null. */
+function latestProgress(job: JobResp | null): string | null {
+  const log = job?.log ?? [];
+  for (let i = log.length - 1; i >= 0; i--) {
+    const m = /progress (\d+\/\d+)$/.exec(log[i].message);
+    if (m) return m[1];
+  }
+  return null;
+}
 
 const ACTION_LABELS: Record<string, string> = {
   plan: 'Plan', apply: 'Apply', scan: 'Scan',
@@ -76,6 +89,8 @@ export default function ActivityPage({ onBack, onOpenHealth }: Props) {
   const [msg, setMsg] = useState<string | null>(null);
   const [help, setHelp] = useState<HelpResp | null>(null);
   const timer = useRef<number | null>(null);
+  const [activeJob, setActiveJob] = useState<JobResp | null>(null);
+  const lastActive = useRef<string | null>(null);
 
   useEffect(() => {
     getHelp().then(setHelp).catch(() => { /* help is additive */ });
@@ -90,6 +105,22 @@ export default function ActivityPage({ onBack, onOpenHealth }: Props) {
       });
       setData(d);
       setError(null);
+      // Live run: same GET /api/jobs/{run_id} the other pages poll. It feeds
+      // the progress in the header and an open log of that run. When the run
+      // ends, fetch its job once more so an open log gets its last lines.
+      const id = d.active?.run_id ?? null;
+      const ended = lastActive.current && lastActive.current !== id ? lastActive.current : null;
+      lastActive.current = id;
+      const refresh = async (runId: string, isActive: boolean) => {
+        const job = await getJob(runId);
+        if (isActive) setActiveJob(job);
+        setLogs((prev) => (runId in prev ? { ...prev, [runId]: job } : prev));
+      };
+      if (!id) setActiveJob(null);
+      await Promise.all([
+        ...(id ? [refresh(id, true)] : []),
+        ...(ended ? [refresh(ended, false)] : []),
+      ]);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -99,11 +130,12 @@ export default function ActivityPage({ onBack, onOpenHealth }: Props) {
 
   // Poll while the page is open: a scheduled run or a webhook apply can start
   // without this browser doing anything at all.
+  const activeId = data?.active?.run_id ?? null;
   useEffect(() => {
     void load();
-    timer.current = window.setInterval(() => { void load(); }, POLL_MS);
+    timer.current = window.setInterval(() => { void load(); }, activeId ? POLL_MS : IDLE_POLL_MS);
     return () => { if (timer.current) window.clearInterval(timer.current); };
-  }, [load]);
+  }, [load, activeId]);
 
   const openLog = useCallback(async (runId: string) => {
     if (expanded === runId) { setExpanded(null); return; }
@@ -201,6 +233,9 @@ export default function ActivityPage({ onBack, onOpenHealth }: Props) {
               <strong>{ACTION_LABELS[active.action ?? ''] ?? active.action ?? 'Run'}</strong>
               {' '}on {scopeLabel(active.scope)}
               <span className="muted"> · {elapsed(active.started_at)}</span>
+              {latestProgress(activeJob) && (
+                <span className="muted"> · {latestProgress(activeJob)} done</span>
+              )}
               <button className="btn btn-ghost" disabled={cancelling} onClick={() => void cancelActive()} style={{ marginLeft: 10 }}>
                 {cancelling ? 'Cancelling…' : 'Cancel'}
               </button>

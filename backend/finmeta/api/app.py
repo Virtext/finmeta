@@ -109,7 +109,7 @@ def _install_middleware(app: FastAPI) -> None:
     """Enforce auth on /api (except public routes), set security headers, and
     redact secrets from every JSON response (errors, job logs, plan JSON) —
     single chokepoint (D2)."""
-    from finmeta.api.auth import COOKIE_NAME, auth_enabled
+    from finmeta.api.auth import auth_enabled, cookie_name
 
     # NOTE: order matters and is the reverse of registration -- Starlette
     # builds the stack so the LAST-registered middleware is the OUTERMOST.
@@ -122,7 +122,7 @@ def _install_middleware(app: FastAPI) -> None:
         path = request.url.path
         is_api = path.startswith("/api")
         if is_api and auth_enabled() and not _is_public(path):
-            if not ctx.sessions.valid(request.cookies.get(COOKIE_NAME)):
+            if not ctx.sessions.valid(request.cookies.get(cookie_name(request))):
                 return JSONResponse(status_code=401, content={"detail": "unauthorized"})
         response = await call_next(request)
         ctype = response.headers.get("content-type", "")

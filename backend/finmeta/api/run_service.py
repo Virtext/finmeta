@@ -195,6 +195,9 @@ def _do_apply(context: AppContext, run_id: str, cfg: Config,
         # INSERT-only); apply_plan would double-insert, so record the sha here.
         _set_plan_sha(context, run_id,
                       hashlib.sha256(plan.to_json().encode()).hexdigest()[:16])
+        for w in getattr(plan, "provider_warnings", []):
+            log(db, run_id, "warn",
+                f"provider warning: {w.provider} — {w.error} ({w.count} item(s) affected)")
         # Scope reflects an item-scoped apply too (webhook/fix runs).
         log(db, run_id, "info", f"apply started scope={scope}")
         apply_plan(

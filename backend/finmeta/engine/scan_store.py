@@ -358,11 +358,14 @@ def mark_fixed(db_path: Path, ids: Sequence[int]) -> None:
         )
 
 
-def ignore_findings(db_path: Path, scan_id: str, ids: Sequence[int]) -> int:
+def ignore_findings(db_path: Path, scan_id: str, ids: Sequence[int],
+                    *, drop_rows: bool = True) -> int:
     """Hide these findings now and in every later scan (per item + check).
 
     Library-level findings (no item_id) can't be remembered per item, so
     they are only dropped from this scan. Returns how many rows were removed.
+    ``drop_rows=False`` only remembers them: later scans skip them, this
+    scan keeps its rows as they are.
     """
     rows = findings_by_ids(db_path, scan_id, ids)
     if not rows:
@@ -373,6 +376,8 @@ def ignore_findings(db_path: Path, scan_id: str, ids: Sequence[int]) -> int:
             "INSERT OR IGNORE INTO scan_ignores (item_id, check_code, ignored_at) VALUES (?,?,?)",
             [(r["item_id"], r["check_code"], ts) for r in rows if r["item_id"]],
         )
+        if not drop_rows:
+            return len(rows)
         conn.executemany("DELETE FROM scan_findings WHERE id = ?", [(r["id"],) for r in rows])
         conn.execute(
             "UPDATE scans SET finding_count = MAX(finding_count - ?, 0) WHERE scan_id = ?",

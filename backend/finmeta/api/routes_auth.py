@@ -7,8 +7,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from finmeta.api.auth import (
-    COOKIE_NAME, MIN_PASSWORD_LENGTH, SESSION_TTL, auth_enabled, client_key,
-    cookie_secure,
+    MIN_PASSWORD_LENGTH, SESSION_TTL, auth_enabled, client_key,
+    cookie_name, cookie_secure,
 )
 from finmeta.api.deps import get_ctx
 from finmeta.api.state import AppContext
@@ -69,17 +69,17 @@ def login(body: LoginIn, request: Request, response: Response,
         raise HTTPException(status_code=401, detail="invalid credentials")
     ctx.login_limiter.reset(key)
     token = ctx.sessions.create()
-    response.set_cookie(COOKIE_NAME, token, httponly=True, samesite="strict",
+    response.set_cookie(cookie_name(request), token, httponly=True, samesite="strict",
                         secure=cookie_secure(), max_age=SESSION_TTL, path="/")
     return {"ok": True, "username": ctx.auth.username}
 
 
 @router.post("/logout")
 def logout(request: Request, response: Response, ctx: AppContext = Depends(get_ctx)) -> dict:
-    token = request.cookies.get(COOKIE_NAME)
+    token = request.cookies.get(cookie_name(request))
     if token:
         ctx.sessions.destroy(token)
-    response.delete_cookie(COOKIE_NAME, path="/")
+    response.delete_cookie(cookie_name(request), path="/")
     return {"ok": True}
 
 
@@ -119,7 +119,7 @@ def update_account(body: AccountIn, request: Request,
     if body.new_password is not None:
         ctx.auth.update_password(body.new_password)
         # A stolen cookie must not outlive the password (audit 2026-12-04).
-        ctx.sessions.destroy_all(except_token=request.cookies.get(COOKIE_NAME))
+        ctx.sessions.destroy_all(except_token=request.cookies.get(cookie_name(request)))
     return {"ok": True, "username": ctx.auth.username}
 
 

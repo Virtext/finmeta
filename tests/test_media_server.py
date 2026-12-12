@@ -410,3 +410,45 @@ def test_silo_collection_whose_member_add_fails_is_still_returned():
     client.get_items()
     assert client.create_collection("N", ["aa-1"]) == {"Id": "77"}
     client.close()
+
+
+@respx.mock
+def test_silo_add_widens_the_collection_to_a_new_members_library():
+    """A collection created with movies only was tied to the movie library; adding a
+    series later failed with 404 "Item not found in collection libraries"."""
+    client = _silo()
+    _silo_info()
+    respx.get("http://jf/Items").mock(return_value=httpx.Response(200, json={"Items": [
+        {"Id": "aa-1", "Type": "Movie", "Path": "/silo/1.mkv", "ProviderIds": {"Tmdb": "105"}},
+        {"Id": "bb-1", "Type": "Series", "ProviderIds": {"Tvdb": "81189"}}],
+        "TotalRecordCount": 2}))
+    respx.get("http://web/api/v2/admin/catalog/items").mock(return_value=httpx.Response(200, json={
+        "items": [{"type": "movie", "content_id": "movie-tmdb-105", "tmdb_id": "105",
+                   "library_ids": ["1"], "versions": [{"file_path": "/m/105.mkv"}]},
+                  {"type": "series", "content_id": "series-tvdb-81189", "tvdb_id": 81189,
+                   "library_ids": ["2"]}],
+        "page": {"has_more": False}}))
+    respx.get(url__regex=r"http://web/api/v2/admin/items/.*/files").mock(
+        return_value=httpx.Response(200, json={"items": [], "page": {"has_more": False}}))
+    respx.get("http://web/api/v2/admin/collections/77").mock(return_value=httpx.Response(
+        200, json={"id": "77", "library_ids": ["1"]}, headers={"ETag": '"v1"'}))
+    patched = respx.patch("http://web/api/v2/admin/collections/77").mock(
+        return_value=httpx.Response(200, json={"id": "77", "library_ids": ["1", "2"]}))
+    respx.get("http://web/api/v2/admin/collections/77/items").mock(return_value=httpx.Response(
+        200, json={"items": [{"media_item_id": "movie-tmdb-105", "position": 0}],
+                   "page": {"has_more": False}}))
+    put = respx.put("http://web/api/v2/admin/collections/77/items/series-tvdb-81189").mock(
+        return_value=httpx.Response(204))
+
+    client.get_items()
+    client.add_to_collection("77", ["bb-1"])
+    assert patched.calls.last.request.headers["If-Match"] == '"v1"'
+    assert json.loads(patched.calls.last.request.content) == {"library_ids": ["1", "2"]}
+    assert json.loads(put.calls.last.request.content) == {"position": 1}
+
+    # A member already inside the collection's libraries needs no PATCH.
+    respx.put("http://web/api/v2/admin/collections/77/items/movie-tmdb-105").mock(
+        return_value=httpx.Response(204))
+    client.add_to_collection("77", ["aa-1"])
+    assert patched.call_count == 1
+    client.close()

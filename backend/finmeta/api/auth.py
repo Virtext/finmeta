@@ -32,6 +32,22 @@ SESSION_TTL = 7 * 24 * 3600  # 7 days
 MIN_PASSWORD_LENGTH = 8
 
 
+def cookie_name(request) -> str:
+    """The session cookie's name for this request: ``finmeta_session_<port>``
+    when the browser reached Finmeta on an explicit port.
+
+    Browsers keep cookies per host, not per port, so two Finmeta installs on
+    one host (e.g. :8675 and :8766) with one shared name overwrote each
+    other's session and logged each other out. The port comes from the Host
+    header, i.e. what the browser sees, so it stays the same across restarts
+    and container recreates. No explicit port (default 80/443, a reverse
+    proxy) keeps the plain name.
+    """
+    host = request.headers.get("host", "")
+    port = host.rpartition(":")[2] if not host.endswith("]") else ""
+    return f"{COOKIE_NAME}_{port}" if port.isdigit() and ":" in host else COOKIE_NAME
+
+
 def cookie_secure() -> bool:
     """Whether the session cookie gets the ``Secure`` flag.
 
@@ -254,7 +270,7 @@ def client_key(request) -> str:
 
 
 __all__ = [
-    "COOKIE_NAME", "SESSION_TTL", "MIN_PASSWORD_LENGTH",
+    "COOKIE_NAME", "cookie_name", "SESSION_TTL", "MIN_PASSWORD_LENGTH",
     "auth_enabled", "cookie_secure", "client_key",
     "AuthStore", "SessionManager", "LoginRateLimiter",
 ]

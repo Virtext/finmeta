@@ -495,6 +495,17 @@ class TvArtwork(_Strict):
         "a poster for it. Finmeta writes the one you picked as `seasonXX-poster.jpg` in the show "
         "folder, without overlay badges. Nothing is picked automatically: a season you have not "
         "chosen a poster for is left alone. Off by default."})
+    season_badges: bool = Field(
+        default=False,
+        description="Put the overlay badges on the current season's poster too.",
+        json_schema_extra={"help": "In \"Recently added\", a new episode's card shows its SEASON's "
+        "poster, not the show poster, so it shows no badges (Jellyfin, Emby and Silo alike). With "
+        "this on, Finmeta also draws the show's badges on the poster of the season that is airing "
+        "now, for shows that are still running. That means more writes: one extra "
+        "`seasonXX-poster.jpg` per running show, written again whenever its badges change. If the "
+        "season has no poster file, TMDb's season poster is used (or the show poster). When the "
+        "next season starts, the show ends or you turn this off, the older season poster gets its "
+        "original back. Needs overlays for this library. Off by default."})
     episode_thumbs: bool = Field(
         default=False,
         description="Not used yet (no effect).",
@@ -1095,10 +1106,11 @@ class ScanArtworkWidths(_Strict):
         "has nothing better -- the fix is to pick a different candidate, not to re-apply. "
         "Set to 0 to disable."})
     backdrop: int = Field(
-        default=1920, ge=0,
+        default=1280, ge=0,
         description="Minimum backdrop width in pixels (0 = do not check).",
         json_schema_extra={"help": "Backdrops below this width are reported as low-resolution. "
-        "Default 1920 (1080p). Set to 0 to disable."})
+        "Default 1280 (720p) -- older titles often have nothing wider at any source. "
+        "Set 1920 to demand 1080p. Set to 0 to disable."})
     logo: int = Field(
         default=400, ge=0,
         description="Minimum logo width in pixels (0 = do not check).",
@@ -1154,7 +1166,7 @@ class ScanConfig(_Strict):
         default_factory=ScanArtworkWidths,
         description="Minimum acceptable artwork width per kind.",
         json_schema_extra={"help": "The narrowest artwork, in pixels, the quality check accepts "
-                                   "per kind. Defaults: poster 680, backdrop 1920, logo 400, "
+                                   "per kind. Defaults: poster 680, backdrop 1280, logo 400, "
                                    "landscape 1000. Narrower images are reported as low "
                                    "resolution. `0` turns the check off for that kind."})
     checks: ScanChecks = Field(

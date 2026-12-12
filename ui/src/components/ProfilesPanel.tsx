@@ -16,7 +16,7 @@ interface Props { onSaved?: () => void; onEditInOverlays?: (lib: string) => void
 
 // config/models.py MovieArtwork / TvArtwork field sets -- all default false.
 const MOVIE_ARTWORK_KINDS = ['poster', 'backdrop', 'logo', 'landscape'] as const;
-const TV_ARTWORK_KINDS = ['poster', 'backdrop', 'logo', 'season_posters', 'episode_thumbs'] as const;
+const TV_ARTWORK_KINDS = ['poster', 'backdrop', 'logo', 'season_posters', 'season_badges', 'episode_thumbs'] as const;
 
 export default function ProfilesPanel({ onSaved, onEditInOverlays }: Props) {
   const server = useServerInfo().name;

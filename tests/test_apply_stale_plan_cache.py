@@ -67,3 +67,21 @@ def test_apply_restamps_status_and_drops_cached_plans(tmp_path: Path, monkeypatc
     poster.unlink()
     run_service._do_apply(ctx, "run-1792700001-bbbbbb", None, "Tv", None)
     assert seen == ["update", "create"]
+
+
+def test_apply_logs_provider_warnings(tmp_path: Path, monkeypatch):
+    """Apply runs (the nightly schedule) must show provider warnings in their
+    run log like plan runs do -- e.g. the MDBList daily-limit breaker."""
+    import sqlite3
+
+    from finmeta.engine.plan import ProviderWarning
+    plan = WritePlan(items=[], provider_warnings=[ProviderWarning(
+        provider="mdblist", count=7, error="API limit reached (HTTP 429)")])
+    monkeypatch.setattr(run_service, "apply_plan", lambda *a, **k: None)
+    ctx = _FakeContext(tmp_path, plan)
+    init_db(ctx.db_path)
+    run_service._do_apply(ctx, "run-1792700002-cccccc", None, "Tv", None)
+    msgs = [m for (m,) in sqlite3.connect(ctx.db_path).execute(
+        "select message from job_log where run_id=? and level='warn'",
+        ("run-1792700002-cccccc",))]
+    assert any("provider warning: mdblist" in m and "(7 item(s) affected)" in m for m in msgs)

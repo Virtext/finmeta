@@ -336,8 +336,24 @@ class SiloClient(JellyfinClient):
                              json={"position": start + n})
 
     def add_to_collection(self, collection_id: str, ids: Sequence[str]) -> None:
-        self._add(collection_id, [self._content_id(i)[1] for i in ids],
-                  start=len(self._members(collection_id)))
+        members = [self._content_id(i)[1] for i in ids]
+        self._widen(collection_id, members)
+        self._add(collection_id, members, start=len(self._members(collection_id)))
+
+    def _widen(self, collection_id: str, content_ids: Sequence[str]) -> None:
+        """Silo only takes members from a collection's own libraries (404 "Item not found
+        in collection libraries"), fixed at creation: add a new member's library first."""
+        wanted = {lib for m in content_ids for lib in self._library_ids.get(m, [])}
+        if not wanted:
+            return
+        resp = self._v2_send("GET", f"/admin/collections/{collection_id}")
+        self._raise_for(resp)
+        have = list(resp.json().get("library_ids") or [])
+        if wanted <= set(have):
+            return
+        self._v2_request("PATCH", f"/admin/collections/{collection_id}",
+                         json={"library_ids": have + sorted(wanted - set(have))},
+                         headers={"If-Match": resp.headers.get("etag", "")})
 
     def remove_from_collection(self, collection_id: str, ids: Sequence[str]) -> None:
         for i in ids:

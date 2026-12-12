@@ -706,7 +706,9 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork, g
                               className="btn"
                               onClick={() => onPickArtwork(f.item_id!, f.item_name, f.library)}
                             >
-                              {FIX_LABELS.candidate_picker}
+                              {/* Opens the manual picker; the button above is the
+                                  automatic attempt and owns the "Try to upgrade" label. */}
+                              Pick artwork…
                             </button>
                           )}
                           {f.fix_kind === 'external' && f.detail?.sonarr && (

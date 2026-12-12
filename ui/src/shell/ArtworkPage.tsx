@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Badge, Button, Card, Checkbox, EmptyState, ErrorState, PageHeader, Skeleton, useToast,
+  Badge, Button, Card, EmptyState, ErrorState, PageHeader, Skeleton, useToast,
 } from '../ui';
 import type { BadgeTone } from '../ui';
 import { fixFindingsBatched, getFindings, getLatestScan, startScan } from '../api';
@@ -45,13 +45,24 @@ const FIX_LABELS: Record<string, string> = {
   candidate_picker: 'Try to upgrade',
 };
 
+// One row per title (operator-requested 2026-12-12): a poster and a backdrop
+// finding on the same item used to be two rows with two identical buttons.
+// Keeps the incoming (severity-sorted) order of each title's first finding.
+function groupByItem(findings: ScanFinding[]): ScanFinding[][] {
+  const groups = new Map<string, ScanFinding[]>();
+  for (const f of findings) {
+    const key = f.item_id ? `${f.library}\u0000${f.item_id}` : `#${f.id}`;
+    groups.set(key, [...(groups.get(key) ?? []), f]);
+  }
+  return [...groups.values()];
+}
+
 export function ArtworkPage({ dryRun }: { dryRun: boolean }): React.ReactElement {
   const server = useServerInfo().name;
   const { push } = useToast();
   const [scanId, setScanId] = useState<string | null | undefined>(undefined); // undefined = loading
   const [findings, setFindings] = useState<ScanFinding[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<Set<number>>(new Set());
   const [scanning, setScanning] = useState(false);
   const [fixingAll, setFixingAll] = useState(false);
 
@@ -102,12 +113,11 @@ export function ArtworkPage({ dryRun }: { dryRun: boolean }): React.ReactElement
         const failed = r.submitted.filter((s) => s.error).length;
         const parts = [];
         if (started) parts.push(`${started} item${started === 1 ? '' : 's'} being re-applied`);
-        if (r.no_better?.length) parts.push(`${r.no_better.length} have no larger image at any source`);
+        if (r.no_better?.length) parts.push(`${r.no_better.length} have no larger image at any source — not reported again`);
         if (r.no_source?.length) parts.push(`${r.no_source.length} have no such image at any source`);
         if (refreshed) parts.push(`${refreshed} ${server} refresh requested`);
         if (failed) parts.push(`${failed} failed`);
         push({ message: `${parts.join(' · ') || 'Nothing to do'}. Rescan to confirm.` });
-        setSelected(new Set());
         // The backend stamps fixed_at on every submitted finding regardless
         // of run_id/queued (routes_scans.py's fix_findings), so the row is
         // genuinely done with here -- drop it from view instead of leaving
@@ -154,20 +164,14 @@ export function ArtworkPage({ dryRun }: { dryRun: boolean }): React.ReactElement
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-            {findings!.map((f) => (
+            {groupByItem(findings!).map((group) => {
+              const f = group[0];
+              const fixes = group.filter(fixable);
+              const kinds = [...new Set(fixes.map((x) => x.fix_kind))];
+              const worst = group.find((x) => x.severity === 'error') ?? group.find((x) => x.severity === 'warning') ?? f;
+              return (
               <Card key={f.id} style={{ borderRadius: 0, borderBottom: '1px solid var(--border-subtle)' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  {fixable(f) && (
-                    <Checkbox
-                      checked={selected.has(f.id)}
-                      onChange={() => setSelected((prev) => {
-                        const next = new Set(prev);
-                        if (next.has(f.id)) next.delete(f.id); else next.add(f.id);
-                        return next;
-                      })}
-                      label={`Select ${f.item_name}`}
-                    />
-                  )}
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       {/* Clickable regardless of fix_kind -- even when
@@ -188,21 +192,23 @@ export function ArtworkPage({ dryRun }: { dryRun: boolean }): React.ReactElement
                         <strong style={{ fontSize: 'var(--text-sm)' }}>{f.item_name}</strong>
                       )}
                       <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-faint)' }}>{f.library}</span>
-                      <Badge tone={severityTone(f.severity)}>{f.severity}</Badge>
+                      <Badge tone={severityTone(worst.severity)}>{worst.severity}</Badge>
                     </div>
-                    <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)', marginTop: 2 }}>{srv(describe(f))}</div>
+                    {group.map((x) => (
+                      <div key={x.id} style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)', marginTop: 2 }}>{srv(describe(x))}</div>
+                    ))}
                   </div>
                   <div>
-                    {fixable(f) && (
+                    {fixes.length > 0 && (
                       <Button
                         size="sm"
-                        disabled={(f.fix_kind === 'apply_item' || f.fix_kind === 'candidate_picker') && dryRun}
-                        onClick={() => submitFix([f])}
+                        disabled={fixes.some((x) => x.fix_kind === 'apply_item' || x.fix_kind === 'candidate_picker') && dryRun}
+                        onClick={() => submitFix(fixes)}
                       >
-                        {srv(FIX_LABELS[f.fix_kind] ?? '')}
+                        {kinds.length === 1 ? srv(FIX_LABELS[kinds[0]] ?? '') : 'Fix/try all'}
                       </Button>
                     )}
-                    {f.fix_kind === 'candidate_picker' && f.item_id && (
+                    {kinds.includes('candidate_picker') && f.item_id && (
                       <Button size="sm" onClick={() => navigate(`/library/${encodeURIComponent(f.library)}/item/${encodeURIComponent(f.item_id!)}`)}>
                         Pick artwork…
                       </Button>
@@ -210,7 +216,8 @@ export function ArtworkPage({ dryRun }: { dryRun: boolean }): React.ReactElement
                   </div>
                 </div>
               </Card>
-            ))}
+              );
+            })}
           </div>
         </>
       )}

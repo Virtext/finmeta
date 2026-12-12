@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import threading
 import time
 from contextlib import nullcontext
@@ -276,8 +277,12 @@ def _overlay_poster(
     is_override: bool = False,
     rating_values: Optional[Dict[str, str]] = None,
     allowed_roots: Sequence = (),
+    kind: str = "poster",
 ) -> Optional[FileWrite]:
     """Build the overlaid-poster FileWrite for one item, or None on failure.
+
+    ``kind="season_poster"`` badges a season's poster (``_season_badge``) with
+    the series' badges; it has no artwork lock of its own.
 
     The poster is always rendered from the original (backup if a prior run
     saved one, else the candidate) so re-runs never stack badges (O7) -- see
@@ -322,7 +327,7 @@ def _overlay_poster(
             mark=_render_mark(hashlib.sha256(poster).hexdigest(), render_inputs),
         )
 
-    lock_sha = _lock_sha256(item.id, "poster", config_dir)
+    lock_sha = _lock_sha256(item.id, "poster", config_dir) if kind == "poster" else None
     if lock_sha and not is_override:
         fw = _already_rendered(target, cand.ref, lock_sha, _render_mark(lock_sha, render_inputs),
                                config_dir)
@@ -350,7 +355,7 @@ def _overlay_poster(
         fw = overlay_file_write(
             target_path=fw_target, candidate_bytes=poster_bytes, candidate_ref=cand.ref,
             render_fn=_render, config_dir=config_dir, is_override=is_override,
-            clean_sha256=lock_sha,
+            clean_sha256=lock_sha, kind=kind,
         )
     except OverlaidBaseError as exc:
         logger.warning("poster for %s left as it is: %s", item.name, exc)
@@ -755,7 +760,8 @@ def _build_tvshow_plan(
     details: Optional[Dict[str, Any]] = None
     overlay_names = _profile_overlay_names(lib, cfg)
     write_nfo = _should_write_nfo(lib, base / "tvshow.nfo", item.name)
-    if write_nfo or "rating" in overlay_names or "network" in overlay_names:
+    season_badges = bool(overlay_names) and getattr(lib.artwork, "season_badges", False)
+    if write_nfo or season_badges or "rating" in overlay_names or "network" in overlay_names:
         try:
             details = tmdb.tv_details(match.tmdb_id, language=language)
         except Exception as exc:
@@ -818,23 +824,22 @@ def _build_tvshow_plan(
         "poster": "poster.jpg", "backdrop": "backdrop.jpg",
         "logo": "logo.png", "theme_song": "theme.mp3",
     }
+    overlay_kw: Dict[str, Any] = dict(
+        details=details, media_type="tvshow", config_dir=config_dir,
+        style_doc=_apply_style_doc(lib, cfg, overlay_names) if overlay_poster else {},
+        format_rules=_profile_format_rules(lib, cfg), streams=streams,
+        packs_profile=_profile_for(lib, cfg),
+        logo_packs=list(getattr(cfg.overlays, "logo_packs", None) or []),
+        assets_root=getattr(getattr(cfg.sources, "local", None), "path", None),
+        status_label=tv_status_obj.label if tv_status_obj else None,
+        status_key=tv_status_obj.status if tv_status_obj else None,
+        trending_rank=trending_rank, rating_values=rating_values, allowed_roots=allowed_roots,
+    )
     for kind, cand in resolved.items():
         fname = filename_map.get(kind, f"{kind}.jpg")
         if kind == "poster" and overlay_poster:
-            fw = _overlay_poster(
-                item, cand, list(overlay_names), base / fname, jf,
-                details, "tvshow", config_dir, _apply_style_doc(lib, cfg, overlay_names),
-                _profile_format_rules(lib, cfg), streams=streams,
-                packs_profile=_profile_for(lib, cfg),
-                logo_packs=list(getattr(cfg.overlays, "logo_packs", None) or []),
-                assets_root=getattr(getattr(cfg.sources, "local", None), "path", None),
-                status_label=tv_status_obj.label if tv_status_obj else None,
-                status_key=tv_status_obj.status if tv_status_obj else None,
-                trending_rank=trending_rank,
-                is_override=kind in overridden_kinds,
-                rating_values=rating_values,
-                allowed_roots=allowed_roots,
-            )
+            fw = _overlay_poster(item, cand, list(overlay_names), base / fname, jf,
+                                 is_override=kind in overridden_kinds, **overlay_kw)
             if fw is not None:
                 if kind in overridden_kinds:
                     fw.meta["overridden"] = True
@@ -859,8 +864,23 @@ def _build_tvshow_plan(
             meta=meta,
         ))
 
-    if getattr(art, "season_posters", False):
-        files.extend(_season_posters(item, base, jf, config_dir, allowed_roots))
+    season_files = (_season_posters(item, base, jf, config_dir, allowed_roots)
+                    if getattr(art, "season_posters", False) else [])
+    badge, keep = None, None
+    if season_badges and overlay_poster and _still_airing(details):
+        badge, keep = _season_badge(
+            item, base, jf, tmdb, match.tmdb_id, language, lang_fallback, resolved.get("poster"),
+            config_dir, lambda cand, target, ovr: _overlay_poster(
+                item, cand, list(overlay_names), target, jf, is_override=ovr,
+                kind="season_poster", **overlay_kw))
+    if badge is not None:  # the badged poster replaces that season's plain pick
+        season_files = [fw for fw in season_files
+                        if fw.meta.get("season") != badge.meta["badge_season"]]
+        season_files.append(badge)
+    files.extend(season_files)
+    files.extend(_season_badge_cleanup(
+        item, base, keep, jf, tmdb, match.tmdb_id, language, lang_fallback,
+        resolved.get("poster"), config_dir, allowed_roots))
 
     format_counts = _aggregate_format_counts(files)
     return ItemPlan(
@@ -888,6 +908,22 @@ def season_poster_stem(number: int) -> str:
     return "season-specials-poster" if number == 0 else f"season{number:02d}-poster"
 
 
+def _season_target(base: Path, number: int) -> Path:
+    """A season's poster file in the show folder. Jellyfin prefers .png over
+    .jpg, so an existing .png has to be the target."""
+    stem = season_poster_stem(number)
+    target = base / f"{stem}.png"
+    return target if target.is_file() else base / f"{stem}.jpg"
+
+
+def _season_of_file(name: str) -> Optional[int]:
+    """Season number of a ``seasonNN-poster``/``season-specials-poster`` file name."""
+    if name.lower() in ("season-specials-poster.jpg", "season-specials-poster.png"):
+        return 0
+    m = re.match(r"season(\d+)-poster\.(jpg|png)$", name, re.IGNORECASE)
+    return int(m.group(1)) if m else None
+
+
 def jellyfin_seasons(jf: JellyfinClient, series_id: str) -> List[Item]:
     """The seasons a series actually has in Jellyfin, specials last."""
     rows = jf.get_items_page(parent_id=series_id, recursive=True,
@@ -912,11 +948,7 @@ def _season_posters(item: Item, base: Path, jf: JellyfinClient,
     locks = {season_of_kind(k): lock for k, lock in store.locks_for_item(item.id).items()}
     out: List[FileWrite] = []
     for number in sorted((picks.keys() | locks.keys()) - {None}):
-        stem = season_poster_stem(number)
-        # Jellyfin prefers .png over .jpg, so an existing one has to be the target.
-        target = base / f"{stem}.png"
-        if not target.is_file():
-            target = base / f"{stem}.jpg"
+        target = _season_target(base, number)
         ref, lock = picks.get(number), locks.get(number)
         try:
             if ref:
@@ -935,6 +967,152 @@ def _season_posters(item: Item, base: Path, jf: JellyfinClient,
             continue
         out.append(FileWrite(target_path=str(target), kind="season_poster",
                              source_ref=ref, content_sha256=sha, meta=meta))
+    if out:
+        try:
+            ids = {s.index_number: s.id for s in jellyfin_seasons(jf, item.id)}
+        except Exception as exc:
+            logger.warning("season lookup failed for %s: %s", item.name, exc)
+            ids = {}
+        for fw in out:
+            if ids.get(fw.meta["season"]):
+                fw.meta["refresh_item_id"] = ids[fw.meta["season"]]
+    return out
+
+
+#: TMDb ``status`` values of a show that still gets new episodes.
+_AIRING_STATUSES = ("Returning Series", "In Production", "Planned", "Pilot")
+
+
+def _still_airing(details: Optional[Dict[str, Any]]) -> bool:
+    d = details or {}
+    return bool(d.get("in_production")) or d.get("status") in _AIRING_STATUSES
+
+
+def _season_held(item_id: str, config_dir: Optional[Path]) -> set:
+    """Seasons with a manual pick or its lock: ``_season_posters`` owns their file."""
+    db = Path(config_dir) / "overrides.db" if config_dir is not None else None
+    if db is None or not db.is_file():
+        return set()
+    from finmeta.api.overrides import OverrideStore
+    store = OverrideStore(db)
+    return ({season_of_kind(o["kind"]) for o in store.all_for(item_id)}
+            | {season_of_kind(k) for k in store.locks_for_item(item_id)}) - {None}
+
+
+def _season_pick(item_id: str, number: int, config_dir: Optional[Path]) -> Optional[str]:
+    db = Path(config_dir) / "overrides.db" if config_dir is not None else None
+    if db is None or not db.is_file():
+        return None
+    from finmeta.api.overrides import OverrideStore
+    return next((o["ref"] for o in OverrideStore(db).all_for(item_id)
+                 if season_of_kind(o["kind"]) == number and o.get("ref")), None)
+
+
+def _season_base_ref(target: Optional[Path], number: int, tmdb: TmdbClient, tmdb_id: int,
+                     language: Optional[str], lang_fallback: List[Optional[str]],
+                     series_poster: Optional[Candidate], config_dir: Optional[Path]) -> Optional[str]:
+    """The clean image to badge for a season: its own poster file, else TMDb's
+    poster for that season, else the series poster's clean candidate."""
+    from finmeta.engine.overlay import overlay_mark
+    if target is not None and target.is_file():
+        if overlay_mark(target) is None:
+            return str(target)
+        bk = find_original_backup(target, config_dir=config_dir) if config_dir is not None else None
+        if bk is not None and overlay_mark(bk) is None:
+            return str(target)  # overlay_file_write renders from that original backup (O7)
+    try:
+        found = tmdb.season_images(tmdb_id, number, language=language,
+                                   language_fallback=lang_fallback, kinds=("poster",))
+    except Exception as exc:  # TMDb numbers its seasons differently, or lacks this one
+        logger.info("no TMDb poster for tv/%s season %s: %s", tmdb_id, number, exc)
+        found = []
+    if found:
+        return found[0].ref
+    return series_poster.ref if series_poster is not None else None
+
+
+def _season_badge(item: Item, base: Path, jf: JellyfinClient, tmdb: TmdbClient, tmdb_id: int,
+                  language: Optional[str], lang_fallback: List[Optional[str]],
+                  series_poster: Optional[Candidate], config_dir: Optional[Path],
+                  render: Callable[[Candidate, Path, bool], Optional[FileWrite]],
+                  ) -> Tuple[Optional[FileWrite], Optional[Path]]:
+    """Badge the poster of the season a still-airing show is in now
+    (``artwork.season_badges``). Returns the FileWrite and its target.
+
+    Why: a newly added episode's card in "Recently added" shows its SEASON's
+    poster, not the badged series poster -- jellyfin-web asks for
+    ``preferParentPoster`` (the episode's ``ParentPrimaryImageItemId``), Silo
+    sends ``season_poster_url``. Only the newest season, so it costs one file
+    per airing show instead of one per season (operator, 2026-12-12; badging
+    every season was turned down 2026-11-23). ``_season_badge_cleanup`` takes
+    the badges off again when the show moves on.
+    """
+    try:
+        seasons = [s for s in jellyfin_seasons(jf, item.id) if s.index_number]
+    except Exception as exc:
+        logger.warning("season lookup failed for %s: %s", item.name, exc)
+        return None, None
+    if not seasons:
+        return None, None
+    season = max(seasons, key=lambda s: s.index_number or 0)
+    number = int(season.index_number or 0)
+    target = _season_target(base, number)
+    pick = _season_pick(item.id, number, config_dir)
+    ref = pick or _season_base_ref(target, number, tmdb, tmdb_id, language, lang_fallback,
+                                   series_poster, config_dir)
+    if not ref:
+        return None, target
+    cand = Candidate(kind="season_poster", source="tmdb" if ref.startswith("http") else "local",
+                     ref=ref, lang=None, score=1.0)
+    fw = render(cand, target, bool(pick))
+    if fw is not None:
+        # No "season" key: that marks a plain pick (lock per season, never rendered).
+        fw.meta["badge_season"] = number
+        fw.meta["refresh_item_id"] = season.id
+    return fw, target
+
+
+def _season_badge_cleanup(item: Item, base: Path, keep: Optional[Path], jf: JellyfinClient,
+                          tmdb: TmdbClient, tmdb_id: int, language: Optional[str],
+                          lang_fallback: List[Optional[str]], series_poster: Optional[Candidate],
+                          config_dir: Optional[Path], allowed_roots: Sequence) -> List[FileWrite]:
+    """Take Finmeta's badges off season posters that no longer get them: an
+    older season, an ended show, or ``season_badges`` turned off.
+
+    Puts back the original from before Finmeta's first write. A file Finmeta
+    created itself gets its clean base back instead.
+    """
+    from finmeta.engine.overlay import overlay_mark
+    try:
+        paths = sorted(p for p in base.iterdir() if _season_of_file(p.name) is not None)
+    except OSError:
+        return []
+    held: Optional[set] = None
+    out: List[FileWrite] = []
+    for path in paths:
+        if path == keep or not path.is_file() or overlay_mark(path) is None:
+            continue
+        number = int(_season_of_file(path.name) or 0)
+        held = _season_held(item.id, config_dir) if held is None else held
+        if number in held:
+            continue
+        bk = find_original_backup(path, config_dir=config_dir) if config_dir is not None else None
+        try:
+            if bk is not None and overlay_mark(bk) is None:
+                ref, sha = str(bk), hashlib.sha256(bk.read_bytes()).hexdigest()
+            else:
+                # shortcut: the executor cannot delete a file, so one Finmeta created
+                # gets its clean base back; add a delete status if that ever matters.
+                ref = _season_base_ref(None, number, tmdb, tmdb_id, language,
+                                       lang_fallback, series_poster, config_dir)
+                if not ref:
+                    continue
+                sha = _content_sha256(ref, allowed_roots=allowed_roots)
+        except Exception as exc:
+            logger.warning("season %s badge removal failed for %s: %s", number, item.name, exc)
+            continue
+        out.append(FileWrite(target_path=str(path), kind="season_poster", source_ref=ref,
+                             content_sha256=sha, meta={"season": number, "badge_restore": True}))
     if out:
         try:
             ids = {s.index_number: s.id for s in jellyfin_seasons(jf, item.id)}
@@ -2233,6 +2411,12 @@ def build_plan(
         managed_names=_managed_collection_names(jf, config_dir) if lib_name is None else None,
     ))
 
+    mdb = (sources or {}).get("mdblist")
+    if getattr(mdb, "limit_reached", False) is True:
+        provider_warnings_raw.append({
+            "provider": "mdblist", "count": int(getattr(mdb, "skipped", 0)),
+            "error": "API limit reached (HTTP 429); ratings lookups skipped for the rest of this run",
+        })
     # Surface provider errors (e.g. TMDb 401) that degraded to
     # "no candidates" -- never silent.
     from finmeta.engine.plan import ProviderWarning

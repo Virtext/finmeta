@@ -70,6 +70,8 @@ UNTOUCHED = [
 EPISODE = dict(w=1280, h=720, channels=2, duration=2.0)
 THEME_IDS = (603, 27205, 238, 1396)  # 3 movies + 1 show
 POSTER_IDS = (155,)                  # 1 movie
+# generate_bulk.py's separate test libraries; --clean leaves them alone.
+KEEP_ON_CLEAN = {"Bulk"}
 
 
 def _catalog():
@@ -233,6 +235,8 @@ def _clean_dir(d: Path) -> None:
     """
     d.mkdir(parents=True, exist_ok=True)
     for child in sorted(d.iterdir()):
+        if child.name in KEEP_ON_CLEAN:
+            continue
         if child.is_dir() and not child.is_symlink():
             shutil.rmtree(child)
         else:
