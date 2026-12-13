@@ -35,7 +35,10 @@ def _extract_ratings(data: Dict[str, Any]) -> Dict[str, Optional[float]]:
     """Pull the three rating values from a parsed OMDb response."""
     imdb = _parse_float(data.get("imdbRating"))
     metacritic = _parse_float(data.get("Metascore"))
-    rt = _parse_float(data.get("RottenTomatoes"))
+    # OMDb has no top-level RT field: it is a "94%" entry in the Ratings list.
+    rt = next((_parse_float(str(r.get("Value", "")).rstrip("%"))
+               for r in data.get("Ratings") or []
+               if isinstance(r, dict) and r.get("Source") == "Rotten Tomatoes"), None)
     return {"imdb": imdb, "rt_critic": rt, "metacritic": metacritic}
 
 

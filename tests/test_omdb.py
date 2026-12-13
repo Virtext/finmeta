@@ -19,7 +19,9 @@ def _omdb_response(imdb_rating="8.5", metascore="78", rt="92", response="True"):
         "Year": "1999",
         "imdbRating": imdb_rating,
         "Metascore": metascore,
-        "RottenTomatoes": rt,
+        # Real OMDb shape: RT lives in the Ratings list as "92%"; absent when unknown.
+        "Ratings": [{"Source": "Internet Movie Database", "Value": f"{imdb_rating}/10"}]
+        + ([{"Source": "Rotten Tomatoes", "Value": f"{rt}%"}] if rt != "N/A" else []),
         "imdbID": "tt0133093",
     }
 

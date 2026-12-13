@@ -1124,6 +1124,16 @@ export default function SettingsPage({ onBack }: Props) {
     return run;
   };
 
+  // Show the new order at once, then re-read the server's view (also undoes a failed save).
+  const reorderRatingSource = (field: string, providers: string[]) => {
+    setRatingSources((rs) => rs && {
+      ...rs, fields: rs.fields.map((x) => (x.name === field ? { ...x, providers } : x)),
+    });
+    saveConfigPatch(['sources', 'field_sources', field], providers)
+      .then(() => getRatingSources().then(setRatingSources))
+      .catch(() => {});
+  };
+
   const srvName = siloPending ? 'Silo' : serverName(configParsed);
   const secret = (name: string): SecretView | null => secrets?.secrets[name] ?? null;
   const helpFor = (key: string): string | undefined =>
@@ -1540,7 +1550,7 @@ export default function SettingsPage({ onBack }: Props) {
                           onClick={() => {
                             const arr = [...f.providers];
                             [arr[idx - 1], arr[idx]] = [arr[idx], arr[idx - 1]];
-                            saveConfigPatch(['sources', 'field_sources', f.name], arr);
+                            reorderRatingSource(f.name, arr);
                           }}
                         >↑</button>
                         <button
@@ -1549,7 +1559,7 @@ export default function SettingsPage({ onBack }: Props) {
                           onClick={() => {
                             const arr = [...f.providers];
                             [arr[idx + 1], arr[idx]] = [arr[idx], arr[idx + 1]];
-                            saveConfigPatch(['sources', 'field_sources', f.name], arr);
+                            reorderRatingSource(f.name, arr);
                           }}
                         >↓</button>
                       </span>

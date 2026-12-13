@@ -4,7 +4,7 @@ httpx-based, with a 30-45 day TTL SQLite cache (``config/cache.db``, path
 injectable) and a minimum-interval throttle. Aggregates IMDb, Rotten Tomatoes
 (critic + audience), Metacritic, Trakt, TMDb and Letterboxd ratings in one call.
 
-Endpoint: ``GET {base}/imdb/any/{imdb_id}/?apikey=<key>``. The response is a
+Endpoint: ``GET {base}/imdb/{movie|show}/{imdb_id}/?apikey=<key>``. The response is a
 JSON object whose ``ratings`` key is a *list* of ``{"source", "value",
 "score", ...}`` items (one per critic/audience source). See
 https://api.mdblist.com/docs/.
@@ -45,9 +45,14 @@ RATING_FIELDS: list = [
     "tmdb", "trakt", "letterboxd",
 ]
 
-# Normalised ``ratings[].source`` value -> rating field key.
+# Normalised ``ratings[].source`` value -> rating field key. The real API sends
+# lowercase ids ("tomatoes", "tomatoesaudience"/"popcorn" -- see Kometa's
+# modules/mdblist.py); the longer names are kept as harmless aliases.
 _SOURCE_TO_FIELD: Dict[str, str] = {
     "imdb": "imdb",
+    "tomatoes": "rt_critic",
+    "tomatoesaudience": "rt_audience",
+    "popcorn": "rt_audience",
     "rotten tomatoes": "rt_critic",
     "rt": "rt_critic",
     "rotten tomatoes critic": "rt_critic",
@@ -63,6 +68,10 @@ _SOURCE_TO_FIELD: Dict[str, str] = {
     "trakt": "trakt",
     "letterboxd": "letterboxd",
 }
+
+
+# MDBList reports these on 0-100; Finmeta's canonical scale for them is 0-10.
+_FROM_100 = {"tmdb", "trakt"}
 
 
 def _normalize_source(source: Any) -> Optional[str]:
@@ -106,6 +115,8 @@ def _extract_ratings(data: Dict[str, Any]) -> Dict[str, Optional[float]]:
         if value is None:
             value = item.get("score")
         v = _parse_float(value)
+        if v is not None and field in _FROM_100:
+            v = round(v / 10, 1)
         if v is not None and out[field] is None:
             out[field] = v
     return out
@@ -149,8 +160,11 @@ class MdblistClient:
         return self.cache_ttl * (1 + (zlib.crc32(imdb_id.encode()) % 1000) / 2000)
 
     # -- public -------------------------------------------------------------
-    def get_ratings(self, imdb_id: str) -> Dict[str, Optional[float]]:
+    def get_ratings(self, imdb_id: str, media_type: str = "movie") -> Dict[str, Optional[float]]:
         """Return the seven rating fields (missing values -> None).
+
+        ``media_type`` is "movie" or "show": MDBList answers HTTP 400 to any
+        other value (verified live 2026-12-13; "any" is rejected).
 
         A successful response is cached for ``cache_ttl`` (spread per title),
         a 404 for NOT_FOUND_TTL. A 429, a network error, or any other failure
@@ -160,7 +174,7 @@ class MdblistClient:
         """
         if not imdb_id:
             return {k: None for k in RATING_FIELDS}
-        cache_k = cache_key(f"/imdb/any/{imdb_id}")
+        cache_k = cache_key(f"/imdb/{media_type}/{imdb_id}")
         cached = self._cache.get(cache_k)
         if cached is not None:
             return _extract_ratings(cached)
@@ -171,7 +185,7 @@ class MdblistClient:
         self._throttle()
         try:
             r = httpx.get(
-                f"{self.base_url}/imdb/any/{imdb_id}/",
+                f"{self.base_url}/imdb/{media_type}/{imdb_id}/",
                 params={"apikey": self.api_key},
                 timeout=10.0,
             )

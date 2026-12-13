@@ -4,6 +4,16 @@ What changed in each Finmeta release, written for the people running it.
 Each version also has a page under [Releases](https://github.com/Virtext/finmeta/releases),
 built from this file, and a matching Docker image: `ghcr.io/virtext/finmeta:<version>`.
 
+## [2.5.4] - 2026-12-13
+
+> MDBList ratings work again (Letterboxd, Trakt and Rotten Tomatoes audience), OMDb gives Rotten Tomatoes scores, and the rating source order can be changed in Settings.
+
+### Fixed
+- **MDBList never returned any ratings.** Finmeta asked MDBList for a media type it does not accept, so every lookup failed and still used up the daily quota. Movies and series are now looked up correctly. Letterboxd, Trakt and Rotten Tomatoes audience scores, which only MDBList supplies, now show up.
+- **Rotten Tomatoes scores from MDBList were not recognised,** and the TMDb and Trakt ratings from MDBList would have shown as 82 instead of 8.2. Both are now read correctly.
+- **OMDb never supplied a Rotten Tomatoes critic score.** Finmeta looked for it in the wrong place in OMDb's answer. Titles without a score from Jellyfin now get one from OMDb.
+- **The arrows under Settings → Rating sources seemed to do nothing.** Each click was saved, but the list did not change on screen, so the next click worked from the old order. The list now updates as you click.
+
 ## [2.5.3] - 2026-12-12
 
 > Badges on the current season's poster, a live Activity page, much faster runs when MDBList's limit is used up, and far fewer artwork quality warnings.

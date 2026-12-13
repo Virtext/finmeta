@@ -26,14 +26,15 @@ def _mdblist_response(ratings, **extra):
 # ---------------------------------------------------------------------------
 
 def test_extract_ratings_all_fields():
+    # Real MDBList shape: lowercase source ids; tmdb/trakt values are 0-100.
     data = _mdblist_response([
-        {"source": "IMDb", "value": 9.3, "score": 9.3, "votes": 1000},
-        {"source": "Rotten Tomatoes", "value": 98.0, "score": 98.0},
-        {"source": "Rotten Tomatoes (Audience)", "value": 99.0, "score": 99.0},
-        {"source": "Metacritic", "value": 82.0, "score": 82.0},
-        {"source": "TMDb", "value": 8.5, "score": 8.5},
-        {"source": "Trakt", "value": 9.0, "score": 9.0},
-        {"source": "Letterboxd", "value": 4.2, "score": 8.4},
+        {"source": "imdb", "value": 9.3, "score": 93, "votes": 1000},
+        {"source": "tomatoes", "value": 98, "score": 98},
+        {"source": "tomatoesaudience", "value": 99, "score": 99},
+        {"source": "metacritic", "value": 82, "score": 82},
+        {"source": "tmdb", "value": 85, "score": 85},
+        {"source": "trakt", "value": 90, "score": 90},
+        {"source": "letterboxd", "value": 4.2, "score": 84},
     ])
     r = _extract_ratings(data)
     assert r["imdb"] == 9.3
@@ -78,10 +79,10 @@ def test_extract_ratings_first_wins_per_field():
 
 @respx.mock
 def test_get_ratings_success(cache_path):
-    route = respx.get(f"{FAKE}/imdb/any/tt0111161/").mock(
+    route = respx.get(f"{FAKE}/imdb/movie/tt0111161/").mock(
         return_value=httpx.Response(200, json=_mdblist_response([
-            {"source": "IMDb", "value": 9.3},
-            {"source": "Rotten Tomatoes", "value": 98.0},
+            {"source": "imdb", "value": 9.3},
+            {"source": "tomatoes", "value": 98},
         ])))
     with MdblistClient(api_key="key", cache_path=cache_path, base_url=FAKE,
                        min_interval=0.0) as client:
@@ -96,12 +97,12 @@ def test_apikey_sent_as_query_param(cache_path):
     seen = {}
     @respx.mock
     def _run():
-        respx.get(f"{FAKE}/imdb/any/tt0111161/").mock(
+        respx.get(f"{FAKE}/imdb/movie/tt0111161/").mock(
             return_value=httpx.Response(200, json=_mdblist_response([])))
         def _capture(request, **_):
             seen["apikey"] = request.url.params.get("apikey")
             return httpx.Response(200, json=_mdblist_response([]))
-        respx.get(f"{FAKE}/imdb/any/tt0111161/").mock(side_effect=_capture)
+        respx.get(f"{FAKE}/imdb/movie/tt0111161/").mock(side_effect=_capture)
         with MdblistClient(api_key="secret-key", cache_path=cache_path,
                            base_url=FAKE, min_interval=0.0) as client:
             client.get_ratings("tt0111161")
@@ -111,7 +112,7 @@ def test_apikey_sent_as_query_param(cache_path):
 
 @respx.mock
 def test_get_ratings_uses_cache(cache_path):
-    route = respx.get(f"{FAKE}/imdb/any/tt0133093/").mock(
+    route = respx.get(f"{FAKE}/imdb/movie/tt0133093/").mock(
         return_value=httpx.Response(200, json=_mdblist_response(
             [{"source": "IMDb", "value": 8.7}])))
     with MdblistClient(api_key="key", cache_path=cache_path, base_url=FAKE,
@@ -125,7 +126,7 @@ def test_get_ratings_uses_cache(cache_path):
 
 @respx.mock
 def test_get_ratings_429_returns_none_not_cached(cache_path):
-    route = respx.get(f"{FAKE}/imdb/any/tt1/").mock(
+    route = respx.get(f"{FAKE}/imdb/movie/tt1/").mock(
         return_value=httpx.Response(429, text="rate limited"))
     with MdblistClient(api_key="key", cache_path=cache_path, base_url=FAKE,
                        min_interval=0.0) as client:
@@ -141,7 +142,7 @@ def test_get_ratings_429_returns_none_not_cached(cache_path):
 
 @respx.mock
 def test_get_ratings_404_returns_none_not_cached(cache_path):
-    respx.get(f"{FAKE}/imdb/any/tt1/").mock(return_value=httpx.Response(404, text="nf"))
+    respx.get(f"{FAKE}/imdb/movie/tt1/").mock(return_value=httpx.Response(404, text="nf"))
     with MdblistClient(api_key="key", cache_path=cache_path, base_url=FAKE,
                        min_interval=0.0) as client:
         r = client.get_ratings("tt1")
@@ -150,7 +151,7 @@ def test_get_ratings_404_returns_none_not_cached(cache_path):
 
 def test_get_ratings_connection_error_returns_none(cache_path):
     with respx.mock(assert_all_called=False) as router:
-        router.get(f"{FAKE}/imdb/any/tt1/").mock(
+        router.get(f"{FAKE}/imdb/movie/tt1/").mock(
             side_effect=httpx.ConnectError("conn refused"))
         with MdblistClient(api_key="key", cache_path=cache_path, base_url=FAKE,
                            min_interval=0.0) as client:
@@ -191,9 +192,9 @@ def test_throttle_enforces_min_interval(cache_path):
     def recording_sleep(seconds):
         calls.append(round(seconds, 4))
         return real_sleep(seconds)
-    respx.get(f"{FAKE}/imdb/any/tt1/").mock(
+    respx.get(f"{FAKE}/imdb/movie/tt1/").mock(
         return_value=httpx.Response(200, json=_mdblist_response([])))
-    respx.get(f"{FAKE}/imdb/any/tt2/").mock(
+    respx.get(f"{FAKE}/imdb/movie/tt2/").mock(
         return_value=httpx.Response(200, json=_mdblist_response([])))
     with MdblistClient(api_key="key", cache_path=cache_path, base_url=FAKE,
                        min_interval=1.0, sleep=recording_sleep, now=now) as client:
@@ -210,7 +211,7 @@ def test_cache_hit_does_not_throttle(cache_path):
     def recording_sleep(seconds):
         calls.append(round(seconds, 4))
         return sleep(seconds)
-    route = respx.get(f"{FAKE}/imdb/any/tt1/").mock(
+    route = respx.get(f"{FAKE}/imdb/movie/tt1/").mock(
         return_value=httpx.Response(200, json=_mdblist_response([])))
     with MdblistClient(api_key="key", cache_path=cache_path, base_url=FAKE,
                        min_interval=1.0, sleep=recording_sleep, now=now) as client:
@@ -229,7 +230,7 @@ def test_daily_limit_stops_calls_and_throttle_after_three_429s(cache_path):
     def recording_sleep(seconds):
         waits.append(seconds)
         return sleep(seconds)
-    route = respx.get(url__regex=rf"{FAKE}/imdb/any/tt\d+/").mock(
+    route = respx.get(url__regex=rf"{FAKE}/imdb/movie/tt\d+/").mock(
         return_value=httpx.Response(429, json={"error": "Daily API limit exceeded!"}))
     with MdblistClient(api_key="key", cache_path=cache_path, base_url=FAKE,
                        min_interval=1.0, sleep=recording_sleep, now=now) as client:
@@ -243,10 +244,10 @@ def test_daily_limit_stops_calls_and_throttle_after_three_429s(cache_path):
 
 @respx.mock
 def test_limit_breaker_still_serves_cache_hits(cache_path):
-    respx.get(f"{FAKE}/imdb/any/tt0/").mock(
+    respx.get(f"{FAKE}/imdb/movie/tt0/").mock(
         return_value=httpx.Response(200, json=_mdblist_response([
             {"source": "imdb", "value": 7.5}])))
-    respx.get(url__regex=rf"{FAKE}/imdb/any/tt[1-9]/").mock(
+    respx.get(url__regex=rf"{FAKE}/imdb/movie/tt[1-9]/").mock(
         return_value=httpx.Response(429, text="limit"))
     with MdblistClient(api_key="key", cache_path=cache_path, base_url=FAKE,
                        min_interval=0.0) as client:
@@ -260,7 +261,7 @@ def test_limit_breaker_still_serves_cache_hits(cache_path):
 @respx.mock
 def test_a_success_resets_the_429_streak(cache_path):
     seq = [429, 429, 200, 429, 429]
-    respx.get(url__regex=rf"{FAKE}/imdb/any/tt\d+/").mock(side_effect=[
+    respx.get(url__regex=rf"{FAKE}/imdb/movie/tt\d+/").mock(side_effect=[
         httpx.Response(s, json=_mdblist_response([]) if s == 200 else {"error": "x"})
         for s in seq])
     with MdblistClient(api_key="key", cache_path=cache_path, base_url=FAKE,
@@ -299,7 +300,7 @@ def test_404_is_cached_for_a_day(cache_path, monkeypatch):
     from finmeta.sources.mdblist import NOT_FOUND_TTL
     clock = [1_000_000.0]
     monkeypatch.setattr(cache_mod.time, "time", lambda: clock[0])
-    route = respx.get(f"{FAKE}/imdb/any/tt1/").mock(return_value=httpx.Response(404, text="nf"))
+    route = respx.get(f"{FAKE}/imdb/movie/tt1/").mock(return_value=httpx.Response(404, text="nf"))
     with MdblistClient(api_key="key", cache_path=cache_path, base_url=FAKE,
                        min_interval=0.0) as client:
         assert client.get_ratings("tt1") == {k: None for k in RATING_FIELDS}
@@ -326,7 +327,7 @@ def test_daily_limit_is_remembered_until_utc_midnight(cache_path, monkeypatch):
     day = 86400.0
     t = [20_000 * day + 23 * 3600]                    # 23:00 UTC
     monkeypatch.setattr(cache_mod.time, "time", lambda: t[0])
-    route = respx.get(url__regex=rf"{FAKE}/imdb/any/tt\d+/").mock(
+    route = respx.get(url__regex=rf"{FAKE}/imdb/movie/tt\d+/").mock(
         return_value=httpx.Response(429, json={"error": "Daily API limit exceeded!"}))
     kw = dict(api_key="key", cache_path=cache_path, base_url=FAKE,
               min_interval=0.0, now=lambda: t[0])
@@ -347,3 +348,22 @@ def test_daily_limit_is_remembered_until_utc_midnight(cache_path, monkeypatch):
     with MdblistClient(**kw) as client:
         assert client.limit_reached is False
         assert client._cache.get(LIMIT_KEY) is None
+
+
+def test_extract_ratings_popcorn_is_rt_audience():
+    # MDBList's older id for the RT audience score (Kometa accepts both).
+    r = _extract_ratings(_mdblist_response([{"source": "popcorn", "value": 91}]))
+    assert r["rt_audience"] == 91.0
+
+
+@respx.mock
+def test_get_ratings_show_uses_show_endpoint(cache_path):
+    # MDBList rejects "any" with HTTP 400 ("Must be 'movie' or 'show'").
+    route = respx.get(f"{FAKE}/imdb/show/tt0000002/").mock(
+        return_value=httpx.Response(200, json=_mdblist_response(
+            [{"source": "imdb", "value": 9.5}])))
+    with MdblistClient(api_key="key", cache_path=cache_path, base_url=FAKE,
+                       min_interval=0.0) as client:
+        r = client.get_ratings("tt0000002", "show")
+    assert route.called
+    assert r["imdb"] == 9.5

@@ -37,6 +37,7 @@ from finmeta.engine.plan import (
 from finmeta.engine.badges import overlay_values, format_rating_value
 from finmeta.engine.format_rules import detect_all, streams_to_dicts
 from finmeta.engine.overlay import OverlaidBaseError, overlay_file_write, read_clean_base
+from finmeta.sources.mdblist import MdblistClient
 from finmeta.engine.style_presets import ELEMENT_KEYS
 from finmeta.engine.resolution import collect_candidates
 from finmeta.engine.artwork_selection import (
@@ -491,7 +492,11 @@ def compute_ratings(
             _call_memo[name] = None
             return None
         try:
-            vals = client.get_ratings(imdb_id)
+            if isinstance(client, MdblistClient):  # MDBList needs movie|show in its URL
+                vals = client.get_ratings(
+                    imdb_id, "show" if getattr(item, "type", None) == "Series" else "movie")
+            else:
+                vals = client.get_ratings(imdb_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("%s ratings failed for %s: %s", name, getattr(item, "name", item), exc)
             vals = None
