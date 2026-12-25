@@ -114,9 +114,10 @@ questions to Kometa's support channels.
   studio, network, actor, director) and curated lists, plus an "Adaptive Seasonal Collections" toggle that
   mirrors Kometa's own seasonal calendar (Halloween, Christmas, etc.).
 - **Trending & TV status** via MDBList and Sonarr/Radarr integration.
-- **Playlists** built from the same rules (not on Silo), a list of films
-  missing from your collections that you can send to Radarr, theme music management, and a scheduler for
-  unattended runs.
+- **Missing films** — which films you lack in the collections you have started,
+  which are not out yet, and a button that adds the ones you tick to Radarr.
+- **Playlists** built from the same rules (not on Silo), theme music management,
+  and a scheduler for unattended runs.
 - **Library health scanner** — one read-only pass reports missing artwork,
   posters Jellyfin has not picked up, items it never probed, resolution/HDR
   information that disagrees with the filename, low-resolution or unreadable

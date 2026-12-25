@@ -4,7 +4,9 @@ What changed in each Finmeta release, written for the people running it.
 Each version also has a page under [Releases](https://github.com/Virtext/finmeta/releases),
 built from this file, and a matching Docker image: `ghcr.io/virtext/finmeta:<version>`.
 
-## [Unreleased]
+## [3.0.0] - 2026-12-25
+
+> Several media servers in one Finmeta, an optional assistant that proposes and never changes anything itself, missing films you can send to Radarr, undo in the web interface, a health score, and many fixes that make runs safer.
 
 ### New
 - **Several media servers at once.** Add your other Jellyfin, Emby or Silo servers under Settings → Servers (the connection to your media server has moved there from Local services, your settings are unchanged) and switch between them in the menu. Each has its own libraries, settings, history, schedules and address, so two browser tabs can show two servers, and they can plan and scan at the same time. Your present server stays exactly as it is. If two servers share media folders, the one that wrote a file first keeps it and the other leaves it alone. A new server starts as a dry run with every library off. Make one backup per server.
@@ -17,7 +19,7 @@ built from this file, and a matching Docker image: `ghcr.io/virtext/finmeta:<ver
 - **IMDb ratings without an API key.** Turn on "IMDb datasets" under Settings → External services and Finmeta downloads IMDb's own rating file once a day. The switch existed before but did nothing. MDBList and OMDb are still asked first; move IMDb datasets to the top under Rating sources to save their daily quota.
 - **More rules for your own collections.** Besides year, rating and genre you can now choose studios, TV networks, actors and directors (for shows also creators). Looking up people costs one extra TMDb request per title the first time, and only for titles your other rules let through.
 - **Playlists can be made in the web interface.** Collections → Playlists: pick a user, a movie library, rules, order and how many films. Not on Silo.
-- **Missing films.** Collections → Missing films lists the film collections you have a part of and the films you lack. Films that are not out yet are marked with their release date.
+- **Missing films.** Collections → Missing films lists the film collections you have a part of, how many of the films you have, and which you lack. Films that are not out yet are marked with their release date. The page opens at once with what it found last time, and then checks again by itself.
 - **Add missing films to Radarr.** Tick one film, a whole collection or everything, choose quality and folder, and confirm. Films Radarr already has are marked. Radarr only searches right away if you ask for it. Needs a Radarr under Settings → Local services.
 - **Health score and "Fix this first".** Health and Overview show one number from 0 to 100: the share of scanned titles with nothing wrong. It is compared with your last scan of the same kind, and the up to three problems that cost the most points are listed, with a fix button where Finmeta can do it.
 - **Fix a wrong match in Finmeta.** Open a title and choose "Wrong title? Fix match", or use the button on a Health finding, then search TMDb by title or id. Finmeta keeps your choice and uses it for artwork, ratings, collections and scans. Nothing is written until you apply. If Finmeta also writes the NFO for that title, your media server gets the right id too; otherwise the server keeps showing its own title until you identify it there.
