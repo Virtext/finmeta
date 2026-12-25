@@ -22,7 +22,7 @@ export default function MissingFilms() {
   const [upcoming, setUpcoming] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
-  const [radarrs, setRadarrs] = useState<RadarrTarget[]>([]);
+  const [radarrs, setRadarrs] = useState<RadarrTarget[] | null>(null);  // null = no answer yet
   const [dryRun, setDryRun] = useState(false);
   const [radarrErr, setRadarrErr] = useState<string | null>(null);
   const [name, setName] = useState('');
@@ -68,12 +68,13 @@ export default function MissingFilms() {
 
   if (collections === null && !err) return <Skeleton height={120} />;
 
-  const radarr = radarrs.find((r) => r.name === name);
+  const radarr = radarrs?.find((r) => r.name === name);
   const ready = !!radarr && !radarr.error && !!profile && !!folder;
   const have = new Set(radarr?.tmdb_ids);
   const shown = rows
     .map((r) => ({ ...r, missing: r.missing.filter((f) => upcoming || f.released) }))
     .filter((r) => r.missing.length);
+  const later = rows.flatMap((r) => r.missing).filter((f) => !f.released).length;
   const free = (fs: FranchiseFilm[]) => fs.filter((f) => !have.has(f.id));
   const all = free(shown.flatMap((r) => r.missing));
   const chosen = all.filter((f) => picked.has(f.id));  // only what is on screen is ever added
@@ -103,7 +104,7 @@ export default function MissingFilms() {
       try {
         await addFilmToRadarr({ radarr: name, tmdb_id: f.id, quality_profile_id: Number(profile), folder, search });
         done += 1;
-        setRadarrs((rs) => rs.map((r) => (r.name === name ? { ...r, tmdb_ids: [...r.tmdb_ids, f.id] } : r)));
+        setRadarrs((rs) => rs && rs.map((r) => (r.name === name ? { ...r, tmdb_ids: [...r.tmdb_ids, f.id] } : r)));
       } catch (e) {
         bad += 1;
         setFailed((x) => ({ ...x, [f.id]: (e as Error).message }));
@@ -130,19 +131,20 @@ export default function MissingFilms() {
       <div className="run-controls">
         <label>
           <input type="checkbox" checked={upcoming} disabled={adding} onChange={(e) => setUpcoming(e.target.checked)} />
-          {' '}Also show films that are not out yet
+          {' '}Also show films that are not out yet{later > 0 && ` (${later})`}
         </label>
         <span className="field-hint muted" role="status">
           {checked < total ? `Checked ${checked} of ${total} collections…` : `${total} collections checked`}
         </span>
       </div>
-      {shown.length > 0 && !radarr && (
+      {!radarr && (
         <p className="field-hint muted">
           {radarrErr ? `Could not ask Radarr: ${radarrErr}`
+            : !radarrs ? 'Asking Radarr which films it has…'
             : 'To add films from here, add your Radarr and its key under Settings → Local services.'}
         </p>
       )}
-      {shown.length > 0 && radarr && (
+      {radarrs && radarr && (
         <>
           <div className="run-controls" style={{ alignItems: 'flex-end' }}>
             {radarrs.length > 1 && (
@@ -199,7 +201,9 @@ export default function MissingFilms() {
         />
       )}
       {!err && checked === total && shown.length === 0 && (
-        <EmptyState icon="collections" title="Nothing missing" description="Every collection you have a film of is complete." />
+        <EmptyState icon="collections" title="Nothing missing" description={later
+          ? `You have every film that is out. ${films(later)} not out yet: tick the box above to see ${later === 1 ? 'it' : 'them'}.`
+          : 'Every collection you have a film of is complete.'} />
       )}
       <Dialog
         open={confirm}
