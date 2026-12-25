@@ -27,8 +27,8 @@ built from this file, and a matching Docker image: `ghcr.io/virtext/finmeta:<ver
 - Use a model on your own network, or ChatGPT, Gemini or Claude. User names and full paths are never sent. Titles, their details, and file and folder names are sent only if you turn on its second switch.
 
 ### Collections and playlists
-- **Missing films:** see which films you lack in the collections you have started, and which are not out yet.
-- **Add them to Radarr:** tick one film, a whole collection or everything. Radarr searches right away only if you ask for it.
+- **Missing films:** see which films you lack in the collections you have started, and which are not out yet. Open a collection to see the quality of the ones you have, with a link to Radarr.
+- **Add them to Radarr:** tick one film, a whole collection or everything. Radarr searches right away only if you ask for it. It can also search for films it has in its list but has not downloaded.
 - **Make playlists in the web interface.** Choose user, library, rules and how many films. Not on Silo.
 - **More rules for your own collections:** studio, TV network, actor and director.
 

@@ -359,7 +359,10 @@ def radarr_targets(kept: bool = False, ctx: AppContext = Depends(get_ctx)) -> di
             try:
                 row["profiles"] = radarr.quality_profiles()
                 row["folders"] = [f["path"] for f in radarr.root_folders() if f.get("path")]
-                row["tmdb_ids"] = [m["tmdbId"] for m in radarr.movies() if m["tmdbId"]]
+                movies = [m for m in radarr.movies() if m["tmdbId"]]
+                row["tmdb_ids"] = [m["tmdbId"] for m in movies]
+                if files := {str(m["tmdbId"]): m.get("file", "") for m in movies if m["hasFile"] or "file" in m}:
+                    row["files"] = files  # what is downloaded, in one line per film
                 cache.set(_KEPT_RADARR + name, row, IMAGE_TTL)
             except Exception as exc:  # one Radarr that is down must not hide the others
                 row["error"] = ctx.redact(f"{name} did not answer as expected: {exc}")
@@ -377,7 +380,8 @@ class AddFilm(BaseModel):
 
 @lists_router.post("/franchises/radarr")
 def add_film(body: AddFilm, ctx: AppContext = Depends(get_ctx)) -> dict:
-    """Add one film to Radarr. ``added`` is false when Radarr already had it."""
+    """Add one film to Radarr. ``added`` is false when Radarr already had it; with
+    ``search`` it is then searched for (``searching``), unless it is downloaded."""
     if ctx.config.dry_run:
         raise HTTPException(status_code=409, detail="dry_run is true -- Finmeta adds nothing to Radarr "
                                                     "until it is set to false (Settings)")
@@ -386,14 +390,19 @@ def add_film(body: AddFilm, ctx: AppContext = Depends(get_ctx)) -> dict:
         radarr = dict(radarrs).get(body.radarr)
         if radarr is None:
             raise HTTPException(status_code=404, detail="no such Radarr, or it is off or has no key")
+        have = None
         try:
-            if radarr.movie_by_tmdb(body.tmdb_id):
-                return {"added": False}
+            have = radarr.movie_by_tmdb(body.tmdb_id)
+            if have:
+                if not body.search or have.get("hasFile") or have.get("movieFile"):
+                    return {"added": False}
+                radarr.search_movie(have["id"])
+                return {"added": False, "searching": True}
             radarr.add_movie(body.tmdb_id, quality_profile_id=body.quality_profile_id,
                              root_folder=body.folder, search=body.search)
         except Exception as exc:
             raise HTTPException(status_code=502, detail=ctx.redact(
-                f"Radarr did not add it: {exc}. Radarr's own log says why")) from exc
+                f"Radarr did not {'search for' if have else 'add'} it: {exc}. Radarr's own log says why")) from exc
         cache = SqliteCache(ctx.config_dir / "cache.db")
         if row := cache.get(_KEPT_RADARR + body.radarr):
             row["tmdb_ids"].append(body.tmdb_id)

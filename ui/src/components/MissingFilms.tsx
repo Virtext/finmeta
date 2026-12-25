@@ -1,8 +1,8 @@
 // Films missing from a TMDb film collection the library already has a part of. Ticked films
-// can be added to Radarr; nothing else is written.
+// can be added to Radarr, or searched for there; nothing else is written.
 import { useEffect, useRef, useState } from 'react';
 import {
-  addFilmToRadarr, getFranchises, getFranchiseFilms, getRadarrTargets,
+  addFilmToRadarr, getConfig, getFranchises, getFranchiseFilms, getRadarrTargets,
   type Franchise, type FranchiseFilm, type RadarrTarget,
 } from '../api';
 import { Badge, Button, Dialog, EmptyState, ErrorState, Select, Skeleton, Table } from '../ui';
@@ -28,7 +28,10 @@ export default function MissingFilms() {
   const [pickedFolder, setFolder] = useState('');
   const [search, setSearch] = useState(false);
   const [picked, setPicked] = useState<Set<number>>(new Set());
-  const [added, setAdded] = useState<Set<string>>(new Set());  // "radarr/film", as an answer asked for earlier lacks it
+  // Per "radarr/film": what this page did, as an answer asked for earlier lacks it.
+  const [sent, setSent] = useState<Record<string, 'added' | 'searching'>>({});
+  const [open, setOpen] = useState<Set<number>>(new Set());  // collections showing the films you have
+  const [urls, setUrls] = useState<Record<string, string>>({});  // Radarr's own address, for links
   const [failed, setFailed] = useState<Record<number, string>>({});
   const [confirm, setConfirm] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
@@ -45,6 +48,9 @@ export default function MissingFilms() {
       setRadarrs(r.radarrs); setDryRun(r.dry_run);
       if (r.kept) await askRadarr(false);
     };
+    getConfig()
+      .then((r) => { if (mine) setUrls(Object.fromEntries((r.parsed?.media_apps?.radarr ?? []).map((i: any) => [i.name, i.url]))); })
+      .catch(() => {});  // only the links are missing then
     askRadarr(true).catch((e) => { if (mine) setRadarrErr((e as Error).message); });
     void (async () => {
       try {
@@ -84,7 +90,11 @@ export default function MissingFilms() {
   const folder = (radarr?.folders.includes(pickedFolder) ? pickedFolder : radarr?.folders[0]) ?? '';
   const ready = !!radarr && !radarr.error && !!profile && !!folder;
   const radarrIds = new Set(radarr?.tmdb_ids);
-  const inRadarr = (f: FranchiseFilm) => radarrIds.has(f.id) || added.has(`${name}/${f.id}`);
+  const inRadarr = (f: FranchiseFilm) => radarrIds.has(f.id) || !!sent[`${name}/${f.id}`];
+  const file = (f: FranchiseFilm) => radarr?.files?.[f.id];
+  const searching = (f: FranchiseFilm) => sent[`${name}/${f.id}`] === 'searching';
+  /** Radarr has it in its list, it is out, and it is not downloaded: only a search helps. */
+  const lacks = (f: FranchiseFilm) => inRadarr(f) && !searching(f) && f.released && file(f) === undefined;
   // Counted in TMDb's list of the collection: a film can name a collection whose list lacks it.
   const rows = (collections ?? []).filter((c) => listed[c.id]).map((c) => {
     const owned = new Set(c.owned);
@@ -96,10 +106,15 @@ export default function MissingFilms() {
     .map((r) => ({ ...r, missing: r.missing.filter((f) => upcoming || f.released) }))
     .filter((r) => r.missing.length);
   const later = rows.flatMap((r) => r.missing).filter((f) => !f.released).length;
-  const free = (fs: FranchiseFilm[]) => fs.filter((f) => !inRadarr(f));
+  const free = (fs: FranchiseFilm[]) => fs.filter((f) => !inRadarr(f) || (search && lacks(f)));
   const all = free(shown.flatMap((r) => r.missing));
   const chosen = all.filter((f) => picked.has(f.id));  // only what is on screen is ever added
+  const again = chosen.filter(inRadarr).length;  // already in Radarr: searched for, not added
+  const fresh = chosen.length - again;
+  const action = !again ? `Add ${films(fresh)} to Radarr`
+    : !fresh ? `Search for ${films(again)} in Radarr` : `Add ${films(fresh)} and search for ${films(again)}`;
   const notOut = chosen.filter((f) => !f.released).length;
+  const lacking = shown.flatMap((r) => r.missing).filter(lacks).length;
   const total = collections?.length ?? 0;
 
   /** A tick box for one film, a whole collection or everything. */
@@ -116,23 +131,36 @@ export default function MissingFilms() {
     );
   };
 
+  const title = (f: FranchiseFilm) => (
+    <>
+      <a href={`https://www.themoviedb.org/movie/${f.id}`} target="_blank" rel="noreferrer">{f.title}</a>
+      {f.released && <span className="muted"> ({f.release_date.slice(0, 4)})</span>}
+    </>
+  );
+  /** Radarr's page for a film: it uses the TMDb number. */
+  const link = (f: FranchiseFilm) => inRadarr(f) && urls[name] && (
+    <>{' '}<a href={`${urls[name].replace(/\/+$/, '')}/movie/${f.id}`} target="_blank" rel="noreferrer" aria-label={`Open ${f.title} in Radarr`}>Open in Radarr ↗</a></>
+  );
+
   // One at a time, so a film Radarr refuses is named and the rest still go.
   async function add() {
     setConfirm(false); setAdding(true); setFailed({});
-    let done = 0; let bad = 0;
+    let done = 0; let found = 0; let bad = 0;
     for (const f of chosen) {
-      setProgress(`Adding ${done + bad + 1} of ${chosen.length}…`);
+      setProgress(`Sending ${done + found + bad + 1} of ${chosen.length}…`);
       try {
-        await addFilmToRadarr({ radarr: name, tmdb_id: f.id, quality_profile_id: Number(profile), folder, search });
-        done += 1;
-        setAdded((a) => new Set(a).add(`${name}/${f.id}`));
+        const r = await addFilmToRadarr({ radarr: name, tmdb_id: f.id, quality_profile_id: Number(profile), folder, search });
+        if (r.searching) found += 1; else done += 1;
+        setSent((s) => ({ ...s, [`${name}/${f.id}`]: r.searching || (r.added && search) ? 'searching' : 'added' }));
+        setPicked((p) => { const next = new Set(p); next.delete(f.id); return next; });
       } catch (e) {
         bad += 1;
         setFailed((x) => ({ ...x, [f.id]: (e as Error).message }));
       }
       if (!live.current) return;
     }
-    setProgress(`${films(done)} added to Radarr${bad ? `, ${bad} failed (see the list)` : ''}`);
+    setProgress([!found || done ? `${films(done)} added to Radarr` : '', found ? `searching for ${films(found)}` : '',
+      bad ? `${bad} failed (see the list)` : ''].filter(Boolean).join(', '));
     setAdding(false);
   }
 
@@ -140,7 +168,8 @@ export default function MissingFilms() {
     <div>
       <p className="field-hint muted">
         Film collections on TMDb that you have at least one film of in a managed movie library, and the films
-        you do not have. Tick films to add them to Radarr: nothing is added until you confirm.
+        you do not have. Press the number to see the ones you have. Tick films to add them to Radarr: nothing
+        happens until you confirm.
       </p>
       {err && <ErrorState title="Could not check every collection" description={err} />}
       {unknown > 0 && (
@@ -180,7 +209,7 @@ export default function MissingFilms() {
                     options={radarr.folders.map((f) => ({ value: f, label: f }))} />
             <Button variant="primary" style={{ marginBottom: 11 }} loading={adding} disabled={!ready || dryRun || !chosen.length}
                     onClick={() => setConfirm(true)}>
-              {chosen.length ? `Add ${films(chosen.length)} to Radarr` : 'Add to Radarr'}
+              {chosen.length ? action : 'Add to Radarr'}
             </Button>
           </div>
           {radarr.error && <p className="error">{radarr.error}</p>}
@@ -194,6 +223,12 @@ export default function MissingFilms() {
             {notOut > 0 && <Badge tone="warn">{notOut} of {chosen.length} selected not out yet</Badge>}
             <span role="status">{progress}</span>
           </div>
+          {!search && lacking > 0 && (
+            <p className="field-hint muted">
+              {films(lacking)} {lacking === 1 ? 'is' : 'are'} in Radarr's list but not downloaded. Turn on
+              “Start searching right away” to tick {lacking === 1 ? 'it' : 'them'} too.
+            </p>
+          )}
         </>
       )}
       {shown.length > 0 && (
@@ -206,18 +241,48 @@ export default function MissingFilms() {
                 ? <label>{tick(free(r.missing), `Select all missing in ${r.collection.name}`)} {r.collection.name}</label>
                 : r.collection.name),
             },
-            { key: 'have', header: 'You have', render: (r) => `${r.have} of ${r.have + r.missing.length}` },
+            { key: 'have', header: 'You have', render: (r) => (
+              <Button size="sm" variant="ghost" aria-expanded={open.has(r.collection.id)}
+                      aria-label={`${r.have} of ${r.have + r.missing.length} films in ${r.collection.name}, show the ones you have`}
+                      onClick={() => setOpen((o) => {
+                        const next = new Set(o);
+                        if (!next.delete(r.collection.id)) next.add(r.collection.id);
+                        return next;
+                      })}>
+                {open.has(r.collection.id) ? '▾' : '▸'} {r.have} of {r.have + r.missing.length}
+              </Button>
+            ) },
             {
-              key: 'missing', header: 'Missing', render: (r) => r.missing.map((f) => (
-                <div key={f.id} style={{ marginBottom: 4 }}>
-                  {radarr && <>{tick(free([f]), `Select ${f.title}`)}{' '}</>}
-                  <a href={`https://www.themoviedb.org/movie/${f.id}`} target="_blank" rel="noreferrer">{f.title}</a>
-                  {f.released && <span className="muted"> ({f.release_date.slice(0, 4)})</span>}
-                  {!f.released && <>{' '}<Badge tone="warn">Not out yet · {outDate(f)}</Badge></>}
-                  {inRadarr(f) && <>{' '}<Badge tone="ok">In Radarr</Badge></>}
-                  {failed[f.id] && <div className="error">{failed[f.id]}</div>}
-                </div>
-              )),
+              key: 'missing', header: 'Missing', render: (r) => <>
+                {r.missing.map((f) => (
+                  <div key={f.id} style={{ marginBottom: 4 }}>
+                    {radarr && <>{tick(free([f]), `Select ${f.title}`)}{' '}</>}
+                    {title(f)}
+                    {!f.released && <>{' '}<Badge tone="warn">Not out yet · {outDate(f)}</Badge></>}
+                    {searching(f) ? <>{' '}<Badge tone="ok">Radarr is searching</Badge></>
+                      : lacks(f) ? <>{' '}<Badge tone="danger">In Radarr, missing</Badge></>
+                        : inRadarr(f) && <>{' '}<Badge tone="ok">{file(f) === undefined ? 'In Radarr' : 'Downloaded in Radarr, not in your library'}</Badge></>}
+                    {link(f)}
+                    {failed[f.id] && <div className="error">{failed[f.id]}</div>}
+                  </div>
+                ))}
+                {open.has(r.collection.id) && (
+                  <div style={{ marginTop: 10 }}>
+                    <strong>You have</strong>
+                    {listed[r.collection.id].filter((f) => r.collection.owned.includes(f.id)).map((f) => (
+                      <div key={f.id} style={{ marginTop: 4 }}>
+                        {title(f)}
+                        {radarr && (
+                          <span className="muted">
+                            {' · '}{!inRadarr(f) ? 'not in Radarr' : file(f) === undefined ? 'Radarr has no file for it' : file(f) || 'downloaded in Radarr'}
+                          </span>
+                        )}
+                        {link(f)}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>,
             },
           ]}
         />
@@ -230,17 +295,25 @@ export default function MissingFilms() {
       <Dialog
         open={confirm}
         onClose={() => setConfirm(false)}
-        title={`Add ${films(chosen.length)} to ${name}?`}
+        title={`${action}?`}
         actions={<>
           <Button onClick={() => setConfirm(false)}>Cancel</Button>
-          <Button variant="primary" onClick={() => void add()}>Add {films(chosen.length)}</Button>
+          <Button variant="primary" onClick={() => void add()}>
+            {!again ? `Add ${films(fresh)}` : !fresh ? 'Search now' : 'Add and search'}
+          </Button>
         </>}
       >
-        <p>
-          Quality {radarr?.profiles.find((p) => String(p.id) === profile)?.name}, folder {folder}.{' '}
+        {again > 0 && (
+          <p>
+            {films(again)} {again === 1 ? 'is' : 'are'} already in {name}. Radarr searches now, with the quality set there, and
+            downloads what it finds.
+          </p>
+        )}
+        {fresh > 0 && <p>
+          New in {name}: quality {radarr?.profiles.find((p) => String(p.id) === profile)?.name}, folder {folder}.{' '}
           {search ? 'Radarr starts searching for them right away, and downloads what it finds.'
             : 'Radarr does not search now, but it watches for new releases of them and downloads those.'}
-        </p>
+        </p>}
         {notOut > 0 && <p><Badge tone="warn">{notOut} not out yet</Badge> Radarr waits until they are released.</p>}
         <ul style={{ maxHeight: 200, overflow: 'auto' }}>
           {chosen.map((f) => <li key={f.id}>{f.title}{!f.released && ` (not out yet, ${outDate(f)})`}</li>)}

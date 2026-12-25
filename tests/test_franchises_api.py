@@ -158,6 +158,46 @@ def test_one_film_is_added_and_searched_for_only_when_asked(ctx_factory):  # noq
 
 
 @respx.mock
+def test_a_film_radarr_lacks_the_file_of_is_searched_for_when_asked(ctx_factory):  # noqa: F811
+    ctx = _with_radarr(ctx_factory)
+    have = respx.get(RADARR + "/movie", params={"tmdbId": 9}).mock(
+        return_value=httpx.Response(200, json=[{"id": 31, "hasFile": False}]))
+    add = respx.post(RADARR + "/movie")
+    search = respx.post(RADARR + "/command").mock(return_value=httpx.Response(201, json={"id": 1}))
+    with _client(ctx) as client:
+        assert client.post("/api/franchises/radarr", json=FILM).json() == {"added": False}
+        assert not search.called                                     # search was not asked for
+        assert client.post("/api/franchises/radarr", json={**FILM, "search": True}).json() == {
+            "added": False, "searching": True}
+        assert json.loads(search.calls.last.request.content) == {"name": "MoviesSearch", "movieIds": [31]}
+        search.mock(return_value=httpx.Response(500))
+        r = client.post("/api/franchises/radarr", json={**FILM, "search": True})
+        assert r.status_code == 502 and "did not search for it" in r.json()["detail"]
+        sent = search.call_count
+        have.mock(return_value=httpx.Response(200, json=[{"id": 31, "hasFile": True}]))
+        assert client.post("/api/franchises/radarr", json={**FILM, "search": True}).json() == {"added": False}
+    assert search.call_count == sent and not add.called
+
+
+@respx.mock
+def test_what_radarr_has_downloaded_is_told_in_one_line(ctx_factory):  # noqa: F811
+    ctx = _with_radarr(ctx_factory)
+    respx.get(RADARR + "/qualityprofile").mock(return_value=httpx.Response(200, json=[]))
+    respx.get(RADARR + "/rootfolder").mock(return_value=httpx.Response(200, json=[]))
+    respx.get(RADARR + "/movie").mock(return_value=httpx.Response(200, json=[
+        {"id": 1, "tmdbId": 2, "hasFile": True, "movieFile": {
+            "size": 13314398618, "quality": {"quality": {"name": "Bluray-1080p"}},
+            "mediaInfo": {"videoCodec": "x265", "videoDynamicRangeType": "HDR10", "audioCodec": "DTS",
+                          "audioChannels": 5.1}}},
+        {"id": 2, "tmdbId": 3, "hasFile": True, "movieFile": {"size": 0, "quality": None, "mediaInfo": None}},
+        {"id": 3, "tmdbId": 4, "hasFile": False}]))
+    with _client(ctx) as client:
+        row = client.get("/api/franchises/radarr").json()["radarrs"][0]
+    assert row["files"] == {"2": "Bluray-1080p · x265 · HDR10 · DTS 5.1 · 12.4 GB", "3": ""}
+    assert row["tmdb_ids"] == [2, 3, 4]
+
+
+@respx.mock
 def test_dry_run_adds_nothing(ctx_factory):  # noqa: F811
     ctx = _with_radarr(ctx_factory, dry_run=True)
     with _client(ctx) as client:

@@ -9,8 +9,19 @@ from typing import Any, Dict, List, Optional
 from finmeta.arr.base import ArrClient
 
 
+def _file_text(f: Dict[str, Any]) -> str:
+    """A movie file in one line: ``Bluray-1080p · x265 · HDR10 · DTS 5.1 · 12.4 GB``."""
+    info = f.get("mediaInfo") or {}
+    audio = [info.get("audioCodec"), info.get("audioChannels")]
+    parts = [((f.get("quality") or {}).get("quality") or {}).get("name"), info.get("videoCodec"),
+             info.get("videoDynamicRangeType"), " ".join(str(a) for a in audio if a),
+             f"{f['size'] / 1024 ** 3:.1f} GB" if f.get("size") else ""]
+    return " · ".join(p for p in parts if p)
+
+
 def _movie_view(m: Dict[str, Any]) -> Dict[str, Any]:
     return {
+        **({"file": _file_text(m["movieFile"])} if m.get("movieFile") else {}),
         "id": m.get("id"),
         "title": m.get("title"),
         "status": m.get("status"),  # tba | announced | inCinemas | released
@@ -56,6 +67,10 @@ class RadarrClient(ArrClient):
             "tmdbId": tmdb_id, "qualityProfileId": quality_profile_id, "rootFolderPath": root_folder,
             "monitored": True, "minimumAvailability": "released", "tags": [],
             "addOptions": {"searchForMovie": search}})
+
+    def search_movie(self, movie_id: int) -> None:
+        """Search for a film Radarr has in its list, and download what it finds."""
+        self._post("/api/v3/command", {"name": "MoviesSearch", "movieIds": [movie_id]})
 
     # -- S15 duplicate handover ---------------------------------------------
     def rescan_movie(self, movie_id: int) -> Dict[str, Any]:

@@ -845,12 +845,13 @@ export const getFranchises = (last: boolean) =>
 export const getFranchiseFilms = (id: number) => j<{ films: FranchiseFilm[] }>(`/api/franchises/${id}`);
 export interface RadarrTarget {
   name: string; profiles: { id: number; name: string }[]; folders: string[]; tmdb_ids: number[]; error: string;
+  files?: Record<number, string>;  // per TMDb id: what is downloaded, in one line
 }
 export const getRadarrTargets = (last: boolean) =>
   j<{ radarrs: RadarrTarget[]; dry_run: boolean; kept?: boolean }>(`/api/franchises/radarr${last ? '?kept=1' : ''}`);
 export const addFilmToRadarr = (body: {
   radarr: string; tmdb_id: number; quality_profile_id: number; folder: string; search: boolean;
-}) => j<{ added: boolean }>('/api/franchises/radarr', {
+}) => j<{ added: boolean; searching?: boolean }>('/api/franchises/radarr', {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
 });
 

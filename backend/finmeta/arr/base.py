@@ -7,7 +7,7 @@ pinned to its callers by tests/test_arr.py:
   image writing off/on, which otherwise overwrites Finmeta's poster.jpg.
 - ``RadarrClient.rescan_movie`` / ``manual_import`` (``_post``): the
   duplicate handover, so Radarr points at the copy that stays.
-- ``RadarrClient.add_movie`` (``_post``): films ticked on Missing films.
+- ``RadarrClient.add_movie`` / ``search_movie`` (``_post``): films ticked on Missing films.
 """
 from __future__ import annotations
 
