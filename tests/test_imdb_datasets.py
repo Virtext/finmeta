@@ -5,6 +5,7 @@ import os
 import time
 
 import httpx
+import pytest
 import respx
 
 from finmeta.sources.imdb_datasets import ImdbDatasetsClient, DEFAULT_DATASET_URL
@@ -114,3 +115,66 @@ def test_injectable_http(tmp_path):
     with ImdbDatasetsClient(cache_dir=str(cache), http=fake_http) as client:
         assert client.get_ratings("tt0111161") == {"imdb": 9.3, "imdb_votes": 2800000}
     assert calls == [DEFAULT_DATASET_URL]
+
+
+# ---------------------------------------------------------------------------
+# wired in as a rating source
+# ---------------------------------------------------------------------------
+
+def _cfg(enabled=True):
+    from finmeta.config.models import Config
+    return Config(server={"url": "http://x"}, sources={
+        "tmdb": {"enabled": False}, "fanart": {"enabled": False}, "local": {"enabled": False},
+        "imdb_datasets": {"enabled": enabled}})
+
+
+def _item(imdb="tt0111161"):
+    from types import SimpleNamespace
+    return SimpleNamespace(name="x", type="Movie", provider_ids={"Imdb": imdb},
+                           community_rating=5.0, critic_rating=None)
+
+
+def _sources(tmp_path, enabled=True):
+    from finmeta.sources.factory import build_sources
+    return build_sources(_cfg(enabled), env={}, cache_path=str(tmp_path / "cache.db"))
+
+
+def test_enabled_dataset_supplies_the_imdb_rating(tmp_path):
+    from finmeta.engine.plan_builder import compute_ratings
+    with respx.mock as router:
+        route = router.get(DEFAULT_DATASET_URL).mock(
+            return_value=httpx.Response(200, content=_make_tsv_gz(TSV)))
+        sources = _sources(tmp_path)
+        assert route.call_count == 0          # building the sources downloads nothing
+        got = compute_ratings(_item(), None, sources, _cfg())
+        assert (got["values"]["imdb"], got["sources"]["imdb"]) == (9.3, "imdb_datasets")
+        # not in the dataset: the next source in the order takes over
+        got = compute_ratings(_item("tt0000001"), None, sources, _cfg())
+        assert (got["values"]["imdb"], got["sources"]["imdb"]) == (5.0, "jellyfin")
+    assert route.call_count == 1
+    assert "imdb_datasets" not in _sources(tmp_path, enabled=False)
+
+
+def test_failed_download_is_not_retried_for_every_title(tmp_path):
+    with respx.mock as router:
+        route = router.get(DEFAULT_DATASET_URL).mock(return_value=httpx.Response(503))
+        for _ in range(2):                    # also not by the next run's new source
+            src = _sources(tmp_path)["imdb_datasets"]
+            for _ in range(3):
+                assert src.get_ratings("tt0111161") == {"imdb": None, "imdb_votes": None}
+    assert route.call_count == 1
+
+
+def test_failed_refresh_keeps_using_the_old_dataset(tmp_path):
+    (tmp_path / "title.ratings.tsv.gz").write_bytes(_make_tsv_gz(TSV))
+    _age_file(tmp_path / "title.ratings.tsv.gz", seconds_ago=25 * 3600)
+    with respx.mock as router:
+        router.get(DEFAULT_DATASET_URL).mock(return_value=httpx.Response(503))
+        with ImdbDatasetsClient(cache_dir=str(tmp_path)) as client:
+            assert client.get_ratings("tt0111161")["imdb"] == 9.3
+
+
+def test_unreadable_download_is_thrown_away(tmp_path):
+    with pytest.raises(Exception):
+        ImdbDatasetsClient(cache_dir=str(tmp_path), http=lambda url: b"<html>busy</html>")
+    assert list(tmp_path.iterdir()) == []     # or it would block the next try for 24h

@@ -3,8 +3,9 @@
 // server-side validation applies; persists immediately on toggle (no Save
 // step), same UX as the Overlays-tab pack Activate/Deactivate buttons.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getCollectionPresets, getConfig, putConfig, startRun, pollJob, TERMINAL_STATUSES,
-         type CollectionPresetInfo, type SeasonalHolidayInfo } from '../api';
+import { BASE, getCollectionPresets, getConfig, putConfig, startRun, pollJob, TERMINAL_STATUSES,
+         type CollectionPresetInfo, type SeasonalHolidayInfo
+} from '../api';
 import type { JobResp } from '../types';
 import * as YAML from 'js-yaml';
 import CustomCollections from './CustomCollections';
@@ -156,7 +157,7 @@ export default function CollectionsPanel() {
   function thumb(query: string) {
     return (
       <img className="collection-preset-thumb" alt="" loading="lazy" width={60} height={90}
-           src={`/api/collection-presets/poster?${query}&source=${preview}&w=240&v=${posterDesign}`} />
+           src={`${BASE}/api/collection-presets/poster?${query}&source=${preview}&w=240&v=${posterDesign}`} />
     );
   }
 

@@ -203,6 +203,14 @@ def finish_scan(db_path: Path, scan_id: str, status: str) -> None:
         )
 
 
+def fail_unfinished(db_path: Path) -> None:
+    """Scans a stopped Finmeta left as "running" (see jobs.fail_unfinished).
+    ``finished_at`` stays empty: half a scan is no base to compare the next with."""
+    init_scan_db(db_path)
+    with _conn(db_path) as conn:
+        conn.execute("UPDATE scans SET status = 'error' WHERE status = 'running'")
+
+
 def get_scan(db_path: Path, scan_id: str) -> Optional[Dict[str, Any]]:
     init_scan_db(db_path)
     with _conn(db_path) as conn:
@@ -252,6 +260,64 @@ def scan_counts(db_path: Path, scan_id: str) -> Dict[str, Dict[str, int]]:
             group = code.split(".", 1)[0]
             out["by_group"][group] = out["by_group"].get(group, 0) + row["n"]
     return out
+
+
+#: How much of a title's health its worst finding takes away. Info rows are
+#: things to know, not things wrong.
+_HEALTH_WEIGHT = {"error": 1.0, "warning": 0.5}
+_AUTO_FIX = ("apply_item", "refresh_item", "candidate_picker", "unlock_refresh")
+
+
+def scan_health(db_path: Path, scan_id: str, *, compare: bool = True) -> Optional[Dict[str, Any]]:
+    """One number for a finished scan, and what to fix first.
+
+    ``score``: the share of scanned titles with nothing wrong, 0-100. A title
+    counts once, by its worst finding. ``previous`` is the score of the last
+    scan of the same scope and depth (a deep scan finds more, so it is never
+    compared with a quick one). ``first``: up to three checks, by how many of
+    the lost points each one stands for. None when the scan did not
+    finish cleanly or looked at nothing.
+    """
+    init_scan_db(db_path)
+    with _conn(db_path) as conn:
+        scan = conn.execute("SELECT *, rowid FROM scans WHERE scan_id = ?", (scan_id,)).fetchone()
+        if scan is None or scan["status"] != "ok" or not scan["items_scanned"]:
+            return None
+        rows = conn.execute(
+            "SELECT id, item_id, check_code, severity, fix_kind, fixed_at, detail FROM scan_findings"
+            " WHERE scan_id = ? AND severity IN ('error', 'warning')", (scan_id,)).fetchall()
+        prev = conn.execute(
+            "SELECT scan_id FROM scans WHERE library IS ? AND tier = ? AND rowid < ?"
+            " AND status = 'ok' AND items_scanned > 0 ORDER BY rowid DESC LIMIT 1",
+            (scan["library"], scan["tier"], scan["rowid"])).fetchone() if compare else None
+
+    worst: Dict[Any, Dict[str, float]] = {}   # title -> {check: weight}
+    checks: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        weight, code = _HEALTH_WEIGHT[r["severity"]], r["check_code"]
+        c = checks.setdefault(code, {"check": code, "count": 0, "fixable": 0, "open": 0})
+        # A library-level row (no path mapping) stands for all the titles it counts.
+        titles = 1 if r["item_id"] else int(json.loads(r["detail"]).get("count") or 1)
+        c["count"] += titles
+        c["open"] += r["fixed_at"] is None
+        c["fixable"] += r["fixed_at"] is None and r["fix_kind"] in _AUTO_FIX
+        mine = worst.setdefault(r["item_id"] or r["id"], {})
+        mine[code] = max(mine.get(code, 0), weight * titles)
+
+    scanned = scan["items_scanned"]
+    lost = sum(max(m.values()) for m in worst.values())
+    first = []
+    for code, c in checks.items():
+        if not c.pop("open"):
+            continue  # a fix is submitted for every row; the next scan tells
+        # A title's loss is split between its checks, so two problems on the same
+        # titles do not hide each other.
+        gain = sum(max(m.values()) * m[code] / sum(m.values()) for m in worst.values() if code in m)
+        first.append({**c, "points": round(min(100.0, 100 * gain / scanned), 1)})
+    first.sort(key=lambda c: (-c["points"], -c["fixable"], -c["count"], c["check"]))
+    before = scan_health(db_path, prev["scan_id"], compare=False) if prev else None
+    return {"score": max(0, int(100 * (1 - lost / scanned))),
+            "previous": before["score"] if before else None, "first": first[:3]}
 
 
 def new_finding_counts(db_path: Path, scan_id: str) -> Dict[str, int]:

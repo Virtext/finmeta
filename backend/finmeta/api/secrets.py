@@ -11,11 +11,15 @@ errors, job logs and plan JSON (D2).
 from __future__ import annotations
 
 import base64
+import json
+import logging
 import re
 import hashlib
 import os
+import threading
 from pathlib import Path
 from typing import Dict, List, Optional
+from urllib.parse import quote
 
 from finmeta.api.atomic import write_private_text
 from finmeta.config.secretspec import (
@@ -28,6 +32,8 @@ try:  # cryptography is an optional-but-expected dependency for Fernet.
     from cryptography.fernet import Fernet
 except Exception:  # pragma: no cover - cryptography missing
     Fernet = None
+
+logger = logging.getLogger(__name__)
 
 
 def _make_fernet(raw: str):
@@ -43,7 +49,9 @@ class SecretsStore:
         self.path = Path(path)
         self._fernet = _make_fernet(secret_key) if (secret_key and Fernet is not None) else None
         self._secrets: Dict[str, str] = {}
-        self._encryption = "plaintext"
+        #: Encrypted values this FINMETA_SECRET_KEY can not read, kept as they are.
+        self._locked: Dict[str, str] = {}
+        self._lock = threading.Lock()
         self.load()
 
     # -- lifecycle ----------------------------------------------------------
@@ -53,24 +61,31 @@ class SecretsStore:
 
     def load(self) -> None:
         self._secrets = {}
-        self._encryption = "plaintext"
+        self._locked = {}
         if self.path.is_file():
             data = yaml.safe_load(self.path.read_text()) or {}
-            self._encryption = data.get("encryption", "plaintext")
-            stored = data.get("secrets", {}) or {}
-            for name, val in stored.items():
-                if not isinstance(val, str):
-                    val = str(val)
-                self._secrets[str(name)] = self._decode(val)
+            stored = {str(n): str(v) for n, v in (data.get("secrets") or {}).items()}
+            encrypted = {str(n): str(v) for n, v in (data.get("locked") or {}).items()}
+            if data.get("encryption", "plaintext") == "fernet":
+                encrypted.update(stored)
+            else:
+                self._secrets = stored
+            for name, val in encrypted.items():
+                try:
+                    self._secrets[name] = self._decrypt(val)
+                except Exception:
+                    self._locked[name] = val
+            if self._locked:
+                logger.error(
+                    "%d saved key(s) can not be read with this FINMETA_SECRET_KEY: %s. Set the "
+                    "earlier FINMETA_SECRET_KEY again, or save the keys anew.",
+                    len(self._locked), ", ".join(sorted(self._locked)))
         self._chmod()
 
-    def _decode(self, val: str) -> str:
-        if self._encryption == "fernet" and self._fernet is not None:
-            try:
-                return self._fernet.decrypt(val.encode("utf-8")).decode("utf-8")
-            except Exception:
-                return val
-        return val
+    def _decrypt(self, val: str) -> str:
+        if self._fernet is None:
+            raise ValueError("FINMETA_SECRET_KEY is not set")
+        return self._fernet.decrypt(val.encode("utf-8")).decode("utf-8")
 
     def _encode(self, val: str) -> str:
         if self._fernet is not None:
@@ -94,6 +109,8 @@ class SecretsStore:
         stored = {n: self._encode(v) for n, v in self._secrets.items()}
         enc = "fernet" if self._fernet is not None else "plaintext"
         data = {"version": 1, "encryption": enc, "secrets": stored}
+        if self._locked:
+            data["locked"] = self._locked
         # Atomic + 0600 from creation. The old write-then-chmod created the
         # file world-readable with (in plaintext mode) every API key in it,
         # and a torn write truncated the whole store -- losing every saved
@@ -101,7 +118,6 @@ class SecretsStore:
         write_private_text(
             self.path,
             yaml.safe_dump(data, sort_keys=True, default_flow_style=False))
-        self._encryption = enc
 
     # -- accessors (plaintext, in-memory) -----------------------------------
     def get(self, name: str) -> Optional[str]:
@@ -110,24 +126,32 @@ class SecretsStore:
     def has(self, name: str) -> bool:
         return name in self._secrets
 
+    def locked(self) -> List[str]:
+        """Saved secrets that need another FINMETA_SECRET_KEY to be read."""
+        return sorted(self._locked)
+
     def names(self) -> List[str]:
         return sorted(self._secrets)
 
     def values(self) -> List[str]:
-        return [v for v in self._secrets.values() if v]
+        return [v for v in list(self._secrets.values()) if v]
 
     def set(self, name: str, value: str) -> None:
         if not name:
             raise ValueError("secret name is required")
-        self._secrets[name] = value
-        self._save()
+        with self._lock:
+            self._secrets[name] = value
+            self._locked.pop(name, None)
+            self._save()
 
     def delete(self, name: str) -> bool:
-        if name in self._secrets:
-            del self._secrets[name]
+        with self._lock:
+            if name not in self._secrets and name not in self._locked:
+                return False
+            self._secrets.pop(name, None)
+            self._locked.pop(name, None)
             self._save()
             return True
-        return False
 
     # -- hinting ------------------------------------------------------------
     @staticmethod
@@ -148,8 +172,10 @@ class Redactor:
     def __init__(self, values):
         seen: List[str] = []
         for v in values:
-            if v and v not in seen:
-                seen.append(v)
+            # As it is, inside a JSON string, and inside a URL.
+            for form in (v, json.dumps(v, ensure_ascii=False)[1:-1], quote(v, safe="")) if v else ():
+                if form not in seen:
+                    seen.append(form)
         # longest first so overlapping values are handled deterministically
         self._values = sorted(seen, key=len, reverse=True)
 
@@ -164,9 +190,10 @@ class Redactor:
         # A plain word can never be misread as a list.
         for v in self._values:
             if v in s:
-                # Word-boundary match so a short value (e.g. a single character)
-                # does not clobber unrelated words that merely contain it.
-                s = re.sub(r'\b' + re.escape(v) + r'\b', "__FINMETA_SECRET__", s)
+                # Whole words only, so a short value (e.g. a single character)
+                # does not clobber unrelated words that merely contain it. Not
+                # \b: that never matches next to a value ending in "!" or "-".
+                s = re.sub(r'(?<!\w)' + re.escape(v) + r'(?!\w)', "__FINMETA_SECRET__", s)
         return s
 
 

@@ -226,7 +226,7 @@ _JELLYFIN_DEF = dict(
         "OfficialRating, plus the item's existing images. No API key required "
         "— it is Finmeta's default source and the fallback when an external "
         "source has no value. This is a local service (it uses the Jellyfin "
-        "server connection and API key), shown in the Local services tab."
+        "server connection and API key), shown in the Servers tab."
     ),
     secret="jellyfin_api_key",  # per server.type at build time (server_secret_name)
     env_var=None,  # env var name comes from cfg.server.api_key_env
@@ -468,13 +468,13 @@ _TESTS: Dict[str, Callable] = {
 # (SPEC_S14_UI.md P2 deferred this exact card pending this design: every
 # .test() above fires a real outbound request, so calling all of them on
 # every Overview page load would ping TMDb/Fanart/Jellyfin/etc. on every
-# visit. A module-level cache keyed by provider name, same lifetime as the
+# visit. A module-level cache keyed by server and provider name, same lifetime as the
 # process -- AppContext itself is a long-lived singleton, not per-request,
 # so this is no less durable than anything already on it.
 # ---------------------------------------------------------------------------
 
 _STATUS_TTL_SECONDS = 300.0
-_status_cache: Dict[str, "tuple[float, Dict[str, Any]]"] = {}
+_status_cache: Dict[tuple, "tuple[float, Dict[str, Any]]"] = {}
 
 
 def cached_test(ctx, name: str) -> Dict[str, Any]:
@@ -482,13 +482,14 @@ def cached_test(ctx, name: str) -> Dict[str, Any]:
     else a fresh one (which is then cached). Never called for a disabled
     provider -- callers check ``enabled`` first, same as the UI does."""
     now = time.time()
-    hit = _status_cache.get(name)
+    key = (getattr(ctx, "db_path", None), name)  # one entry per media server
+    hit = _status_cache.get(key)
     if hit is not None and now - hit[0] < _STATUS_TTL_SECONDS:
         return hit[1]
     test_fn = _TESTS.get(name)
     result = test_fn(ctx) if test_fn else {"ok": False, "latency_ms": None,
                                            "version": None, "error": "no test available"}
-    _status_cache[name] = (now, result)
+    _status_cache[key] = (now, result)
     return result
 
 

@@ -31,6 +31,9 @@ class _FakeContext:
     def get_plan(self, **_kw):
         return self._plan
 
+    def leave_foreign_files(self, plan):  # 3.0: no other server here
+        return plan
+
     def invalidate_plans(self):
         self.invalidated += 1
 

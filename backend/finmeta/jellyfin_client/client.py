@@ -8,12 +8,15 @@ comma-joined strings.
 from __future__ import annotations
 
 import base64
+import logging
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import httpx
 
+
+from finmeta import retry
 
 from .types import Item, Library, SystemInfo, Task
 
@@ -57,6 +60,15 @@ def _join(value: Any) -> Optional[str]:
     return str(value)
 
 
+logger = logging.getLogger(__name__)
+
+
+def _chunks(ids: Sequence[str], size: int = 100) -> List[List[str]]:
+    """Ids travel in the URL, and a server refuses a request line over 8 KB."""
+    ids = list(ids)
+    return [ids[i:i + size] for i in range(0, len(ids), size)]
+
+
 def normalize_base_path(base_path: Optional[str]) -> str:
     """Normalize a reverse-proxy sub-path to ``"/jellyfin"`` or ``""``.
 
@@ -85,6 +97,7 @@ def _first_item_streams(item: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 class JellyfinClient:
     alert_name = "jellyfin"
+    alert_sink = None  # set by AppContext: whose bell this client's problems go to
     # finmeta.media_server.MediaServer; names = rows of docs/SERVER_CAPABILITIES.md
     capabilities = frozenset({
         "item_paths", "sidecar_images", "nfo_lockdata", "image_upload", "collections",
@@ -137,7 +150,7 @@ class JellyfinClient:
     def _unreachable(self, exc: Exception) -> None:
         from finmeta.engine import alerts  # lazy: finmeta.engine imports the clients
         alerts.record("server_unreachable", f"server_unreachable:{self.alert_name}",
-                      "Media server not responding", type(exc).__name__, "#/settings")
+                      "Media server not responding", type(exc).__name__, "#/settings", sink=self.alert_sink)
 
     def _headers(self) -> dict:
         h = {"Accept": "application/json"}
@@ -149,7 +162,7 @@ class JellyfinClient:
         if resp.status_code in (401, 403):
             from finmeta.engine import alerts  # lazy: finmeta.engine imports the clients
             alerts.record("key_rejected", f"key_rejected:{self.alert_name}",
-                          "Media server rejected the API key", link="#/settings")
+                          "Media server rejected the API key", link="#/settings", sink=self.alert_sink)
         if resp.status_code >= 400:
             raise JellyfinError(
                 f"{resp.status_code} for {resp.request.method} "
@@ -160,9 +173,12 @@ class JellyfinClient:
     def _request(self, method: str, path: str, *,
                  params: Optional[dict] = None, json: Optional[dict] = None):
         full_path = self.base_path + path
-        try:
-            resp = self._client.request(method, full_path, headers=self._headers(),
+
+        def ask() -> httpx.Response:
+            return self._client.request(method, full_path, headers=self._headers(),
                                         params=params, json=json)
+        try:
+            resp = retry.read(ask) if method == "GET" else ask()
         except httpx.TransportError as exc:
             self._unreachable(exc)
             raise
@@ -196,6 +212,19 @@ class JellyfinClient:
         return None
 
     # -- items --------------------------------------------------------------
+    #: Matches the user corrected: ``{item id: (the server's wrong TMDb id, the right one)}``.
+    id_fixes: Dict[str, Tuple[str, str]] = {}
+
+    def _item(self, dto: Dict[str, Any]) -> Item:
+        """An item, with the user's TMDb id in place of the wrong one. Only while
+        the server still has that wrong id: identified again there, the server wins.
+        The other ids go too, since they belong to the wrong title."""
+        item = Item.from_dict(dto)
+        wrong, right = self.id_fixes.get(item.id, (None, None))
+        if right and (item.tmdb_id() or "") == wrong:
+            item.provider_ids, item.id_fixed = {"Tmdb": right}, True
+        return item
+
     def get_items_page(self, *, parent_id: Optional[str] = None, recursive: bool = True,
                        include_item_types: Optional[Sequence[str]] = None,
                        fields: Optional[str] = DEFAULT_ITEM_FIELDS,
@@ -212,6 +241,8 @@ class JellyfinClient:
         """
         self._ensure_user_id()
         start = start_index or 0
+        if sort_by and start_index is not None and "Id" not in sort_by:
+            sort_by = [*sort_by, "Id"]  # equal names must not swap places between pages
         params = self._params(
             userId=user_id or self.user_id, parentId=parent_id, recursive=recursive,
             includeItemTypes=include_item_types, fields=fields, limit=limit,
@@ -219,7 +250,7 @@ class JellyfinClient:
             searchTerm=search_term, enableTotalRecordCount=True)
         d = self._request("GET", "/Items", params=params) or {}
         raw_items = d.get("Items", [])
-        items = [Item.from_dict(x) for x in raw_items]
+        items = [self._item(x) for x in raw_items]
         total = d.get("TotalRecordCount")
         return ItemPage(items=items,
                         total_record_count=int(total) if total is not None else len(items),
@@ -284,7 +315,7 @@ class JellyfinClient:
                              params=self._params(userId=self.user_id)) or {}
 
     def get_item(self, item_id: str) -> Item:
-        return Item.from_dict(self._get_item_dto(item_id))
+        return self._item(self._get_item_dto(item_id))
 
     def get_image_bytes(self, item_id: str, image_type: str, *,
                         index: int = 0,
@@ -428,11 +459,27 @@ class JellyfinClient:
 
     # -- collections --------------------------------------------------------
     def create_collection(self, name: str, ids: Sequence[str]) -> dict:
-        return self._request("POST", "/Collections",
-                             params={"name": name, "ids": _join(ids)}) or {}
+        first, *rest = _chunks(ids) or [[]]
+        created = self._request("POST", "/Collections",
+                                params={"name": name, "ids": _join(first)}) or {}
+        self._fill(name, lambda part: self.add_to_collection(created["Id"], part), rest)
+        return created
+
+    @staticmethod
+    def _fill(name: str, add: Callable[[List[str]], None], parts: List[List[str]]) -> None:
+        """Add the rest of a new list. A failure is only logged, so the caller still
+        gets the id and records the list as Finmeta's; the next sync adds the rest."""
+        try:
+            for part in parts:
+                add(part)
+        except JellyfinError as exc:
+            logger.warning("%r created, adding the rest of its members failed: %s", name, exc)
 
     def get_collections(self) -> List[Item]:
         return self.get_items(include_item_types=["BoxSet"])
+
+    def collection_has(self, collection_id: str, item_id: str) -> bool:
+        return any(i.id == item_id for i in self.get_items(parent_id=collection_id))
 
     def get_collection_by_name(self, name: str) -> Optional[Item]:
         for it in self.get_collections():
@@ -441,13 +488,15 @@ class JellyfinClient:
         return None
 
     def add_to_collection(self, collection_id: str, ids: Sequence[str]) -> None:
-        self._request("POST", f"/Collections/{collection_id}/Items",
-                      params={"ids": _join(ids)})
+        for part in _chunks(ids):
+            self._request("POST", f"/Collections/{collection_id}/Items",
+                          params={"ids": _join(part)})
 
     def remove_from_collection(self, collection_id: str,
                                ids: Sequence[str]) -> None:
-        self._request("DELETE", f"/Collections/{collection_id}/Items",
-                      params={"ids": _join(ids)})
+        for part in _chunks(ids):
+            self._request("DELETE", f"/Collections/{collection_id}/Items",
+                          params={"ids": _join(part)})
 
     def delete_collection(self, collection_id: str) -> None:
         # DELETE /Items/{id} on a movie/show/episode also deletes its MEDIA
@@ -462,25 +511,46 @@ class JellyfinClient:
     def create_playlist(self, name: str, ids: Sequence[str], *,
                         user_id: Optional[str] = None,
                         media_type: str = "Video") -> dict:
-        return self._request("POST", "/Playlists", params={
-            "name": name, "ids": _join(ids), "userId": user_id or self.user_id,
+        first, *rest = _chunks(ids) or [[]]
+        created = self._request("POST", "/Playlists", params={
+            "name": name, "ids": _join(first), "userId": user_id or self.user_id,
             "mediaType": media_type}) or {}
+        self._fill(name, lambda part: self.add_to_playlist(created["Id"], part, user_id=user_id), rest)
+        return created
 
-    def get_playlists(self) -> List[Item]:
-        return self.get_items(include_item_types=["Playlist"])
+    def get_users(self) -> Dict[str, str]:
+        """``{user name: user id}``."""
+        return {u["Name"]: u["Id"] for u in self._request("GET", "/Users") or []}
 
-    def get_playlist_by_name(self, name: str) -> Optional[Item]:
-        for it in self.get_playlists():
+    def get_playlists(self, user_id: Optional[str] = None) -> List[Item]:
+        return self.get_items(include_item_types=["Playlist"], user_id=user_id)
+
+    def get_playlist_by_name(self, name: str, user_id: Optional[str] = None) -> Optional[Item]:
+        for it in self.get_playlists(user_id):
             if it.name == name:
                 return it
         return None
 
+    def get_playlist_items(self, playlist_id: str, user_id: str) -> List[Tuple[str, str]]:
+        """``(entry id, item id)`` in playlist order; removing needs the entry id."""
+        d = self._request("GET", f"/Playlists/{playlist_id}/Items",
+                          params={"userId": user_id}) or {}
+        return [(x["PlaylistItemId"], x["Id"]) for x in d.get("Items") or []]
+
+    def delete_playlist(self, playlist_id: str, user_id: str) -> None:
+        # Same danger as delete_collection: on a movie this deletes its files.
+        if playlist_id not in {p.id for p in self.get_playlists(user_id)}:
+            raise JellyfinError(f"refusing to delete item {playlist_id}: not a playlist")
+        self._request("DELETE", f"/Items/{playlist_id}")
+
     def add_to_playlist(self, playlist_id: str, ids: Sequence[str], *,
                         user_id: Optional[str] = None) -> None:
-        self._request("POST", f"/Playlists/{playlist_id}/Items",
-                      params={"ids": _join(ids), "userId": user_id or self.user_id})
+        for part in _chunks(ids):
+            self._request("POST", f"/Playlists/{playlist_id}/Items",
+                          params={"ids": _join(part), "userId": user_id or self.user_id})
 
     def remove_from_playlist(self, playlist_id: str,
-                             ids: Sequence[str]) -> None:
-        self._request("DELETE", f"/Playlists/{playlist_id}/Items",
-                      params={"entryIds": _join(ids)})
+                             entry_ids: Sequence[str]) -> None:
+        for part in _chunks(entry_ids):
+            self._request("DELETE", f"/Playlists/{playlist_id}/Items",
+                          params={"entryIds": _join(part)})

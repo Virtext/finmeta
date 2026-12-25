@@ -5,23 +5,17 @@ import { useEffect, useState } from 'react';
 import { getConfig, putConfig } from '../api';
 import * as YAML from 'js-yaml';
 import { useServerInfo } from '../serverCaps';
+import { NO_RULES, RuleInputs, rulesFromDoc, rulesToDoc, split, type Rules } from './RuleInputs';
 
-type Row = {
-  type: string; name: string; library: string;
-  year_from: string; year_to: string; min_rating: string; genres: string; tmdb_ids: string;
+type Row = Rules & {
+  type: string; name: string; library: string; tmdb_ids: string;
   raw?: any; // tmdb_collection entries: kept untouched, not editable here
 };
 
-const csv = (v: unknown) => (Array.isArray(v) ? v.join(', ') : '');
-const split = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
-const num = (s: string) => (s.trim() === '' ? undefined : Number(s));
-
 function fromDoc(c: any): Row {
-  const f = c.filter ?? {};
   return {
     type: c.type, name: c.name ?? '', library: c.library ?? '',
-    year_from: f.year_from?.toString() ?? '', year_to: f.year_to?.toString() ?? '',
-    min_rating: f.min_rating?.toString() ?? '', genres: csv(f.genres), tmdb_ids: csv(c.tmdb_ids),
+    ...rulesFromDoc(c.filter), tmdb_ids: (c.tmdb_ids ?? []).join(', '),
     raw: c.type === 'tmdb_collection' ? c : undefined,
   };
 }
@@ -34,18 +28,13 @@ function toDoc(r: Row): any {
     if (ids.some((n) => !Number.isInteger(n))) throw new Error(`"${r.name}": TMDb ids must be whole numbers`);
     return { ...base, tmdb_ids: ids };
   }
-  const filter: any = {
-    year_from: num(r.year_from), year_to: num(r.year_to), min_rating: num(r.min_rating),
-    genres: split(r.genres).length ? split(r.genres) : undefined,
-  };
-  Object.keys(filter).forEach((k) => filter[k] === undefined && delete filter[k]);
-  return { ...base, filter };
+  return { ...base, filter: rulesToDoc(r) };
 }
 
 export default function CustomCollections() {
   const server = useServerInfo().name;
   const [rows, setRows] = useState<Row[]>([]);
-  const [libs, setLibs] = useState<string[]>([]);
+  const [libs, setLibs] = useState<Record<string, { type?: string }>>({});
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -53,7 +42,7 @@ export default function CustomCollections() {
 
   useEffect(() => {
     getConfig().then((c) => {
-      setLibs(Object.keys((c.parsed?.libraries as object | undefined) ?? {}));
+      setLibs(c.parsed?.libraries ?? {});
       setRows(((c.parsed?.collections as any[] | undefined) ?? []).map(fromDoc));
     }).catch((e) => setErr((e as Error).message));
   }, []);
@@ -64,8 +53,8 @@ export default function CustomCollections() {
   }
 
   function add() {
-    setRows((rs) => [...rs, { type: 'filter', name: '', library: libs[0] ?? '', year_from: '',
-      year_to: '', min_rating: '', genres: '', tmdb_ids: '' }]);
+    setRows((rs) => [...rs, { type: 'filter', name: '', library: Object.keys(libs)[0] ?? '',
+      ...NO_RULES, tmdb_ids: '' }]);
     setDirty(true);
   }
 
@@ -97,12 +86,12 @@ export default function CustomCollections() {
     <div className="custom-collections">
       <h4>Your collections</h4>
       <p className="field-hint muted">
-        Build your own collections from one library — either by rules (year range, minimum TMDb
-        rating, genres; all set rules must match) or from a hand-picked list of TMDb ids. On a
+        Build your own collections from one library — either by rules (all the ones you fill in must
+        match; within one field, any of the names is enough) or from a hand-picked list of TMDb ids. On a
         full plan/apply they are kept exactly in sync: items that stop matching are removed, and
-        a collection with no matches is deleted. A {server} collection with the same name is taken
-        over, so pick a name you don't already use. Genre names follow the configured metadata
-        language (e.g. "Horror" for en-US).
+        a collection with no matches is deleted. A {server} collection Finmeta did not make
+        is left alone, so pick a name you don't already use. Genre names follow the configured metadata
+        language (e.g. "Horror" for en-US). People, studios and networks are named as on TMDb.
       </p>
       <div className="profiles-table-wrap">
         <table className="profiles-table">
@@ -117,7 +106,7 @@ export default function CustomCollections() {
                   {r.raw ? r.library : (
                     <select className="config-input" disabled={busy} value={r.library}
                             onChange={(e) => edit(i, { library: e.target.value })}>
-                      {libs.map((l) => <option key={l} value={l}>{l}</option>)}
+                      {Object.keys(libs).map((l) => <option key={l} value={l}>{l}</option>)}
                     </select>
                   )}
                 </td>
@@ -131,17 +120,12 @@ export default function CustomCollections() {
                   )}
                 </td>
                 <td>
-                  {r.raw && <span className="field-hint muted">Not supported yet — edit in YAML.</span>}
+                  {r.raw && <span className="field-hint muted">Never built. Remove it and use the Franchise collections preset.</span>}
                   {!r.raw && r.type === 'list' &&
                     input(i, 'tmdb_ids', { type: 'text', placeholder: 'TMDb ids, e.g. 27205, 157336' })}
                   {!r.raw && r.type === 'filter' && (
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {input(i, 'year_from', { type: 'number', placeholder: 'Year from', style: { width: 95 } })}
-                      {input(i, 'year_to', { type: 'number', placeholder: 'Year to', style: { width: 95 } })}
-                      {input(i, 'min_rating', { type: 'number', step: 0.1, min: 0, max: 10,
-                        placeholder: 'Min rating', style: { width: 95 } })}
-                      {input(i, 'genres', { type: 'text', placeholder: 'Genres (any of), e.g. Horror, Thriller' })}
-                    </div>
+                    <RuleInputs rules={r} disabled={busy} tv={libs[r.library]?.type === 'tvshows'}
+                                onChange={(patch) => edit(i, patch)} />
                   )}
                 </td>
                 <td>
@@ -159,7 +143,7 @@ export default function CustomCollections() {
         </table>
       </div>
       <div className="run-controls">
-        <button className="btn" disabled={busy || libs.length === 0} onClick={add}>+ Add collection</button>
+        <button className="btn" disabled={busy || Object.keys(libs).length === 0} onClick={add}>+ Add collection</button>
         <button className="btn btn-primary" disabled={busy || !dirty} onClick={() => void save()}>
           {busy ? 'Saving…' : 'Save'}
         </button>

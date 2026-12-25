@@ -243,6 +243,9 @@ export function OverviewPage(): React.ReactElement {
             ) : (
               <>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
+                  {scan!.health && (
+                    <Button size="sm" variant="ghost" onClick={() => navigate('/health')}>Health {scan!.health.score} / 100 →</Button>
+                  )}
                   {(severities.error ?? 0) > 0 && <Badge tone="danger">{severities.error} error{severities.error === 1 ? '' : 's'}</Badge>}
                   {(severities.warning ?? 0) > 0 && <Badge tone="warn">{severities.warning} warning{severities.warning === 1 ? '' : 's'}</Badge>}
                   {(severities.info ?? 0) > 0 && <Badge tone="neutral">{severities.info} info</Badge>}

@@ -625,7 +625,7 @@ export function OverlaysPage(): React.ReactElement {
                     later (or used directly via a preset). */}
                 <div style={{ marginTop: 16, paddingTop: 12, borderTop: '1px solid var(--border)', fontSize: 'var(--text-xs)', color: 'var(--text-faint)', fontWeight: 600, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   Named styles
-                  <button className="btn-ghost" onClick={() => { setNewStyleName(''); setNewStyleFromPreset(''); setNewStyleOpen(true); }} title="New named style">+</button>
+                  <button className="btn btn-ghost" aria-label="New named style" onClick={() => { setNewStyleName(''); setNewStyleFromPreset(''); setNewStyleOpen(true); }} title="New named style">+</button>
                 </div>
                 {userStyles.map((u) => (
                   <button

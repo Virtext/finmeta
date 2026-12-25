@@ -179,7 +179,7 @@ class TestAdaptiveSeasonalApiActions:
         cfg = _preset_cfg(["adaptive_seasonal"])
         items = [_plan_item(1, "m1"), _plan_item(2, "m2")]
         tmdb = _tmdb_with({1: {}, 2: {}})
-        fetched = [MagicMock(tmdb_id=1)]
+        fetched = [MagicMock(tmdb_id=1, media_type="movie")]
         actions = _build_api_actions(cfg, items, tmdb=tmdb, language="en",
                                      seasonal_mdblist_fetched=fetched)
         xmas = next(a for a in actions if a.name == "Christmas")

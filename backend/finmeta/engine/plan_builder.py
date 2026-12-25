@@ -15,7 +15,7 @@ from contextlib import nullcontext
 from datetime import datetime, timedelta
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from urllib.parse import quote
 
 
@@ -44,7 +44,7 @@ from finmeta.engine.artwork_selection import (
     effective_selection, select_candidate,
 )
 from finmeta.engine.runs import DEFAULT_CONFIG_DIR, find_original_backup
-from finmeta.engine.tv_status import TvStatus
+from finmeta.engine.tv_status import STATUS_LABELS, TvStatus
 from finmeta.engine.collection_presets import (
     FRANCHISE_MIN_ITEMS, KNOWN_PRESETS, KOMETA_IMAGES_BASE, PRESET_ALIASES, RENAMED_COLLECTIONS,
     RETIRED_PRESETS,
@@ -579,6 +579,54 @@ def _should_write_nfo(lib: Any, path: Path, item_name: str) -> bool:
     return True
 
 
+def _shared_movie_folders(items: Sequence[Item], jf: JellyfinClient, mapper: PathMapper,
+                          whole_library: bool) -> Dict[str, List[Item]]:
+    """Folders with more than one film in them, and those films.
+
+    movie.nfo, poster.jpg and the rest are named after the folder, not the
+    film: two films there would overwrite each other's files on every run.
+    Several versions of ONE film are fine. ``whole_library`` False: ``items``
+    is one title or one page, so the other films are asked for, but only when
+    the folder has several videos.
+    """
+    from finmeta.engine.duplicates import VIDEO_EXTS, is_sample
+    by_folder: Dict[str, Dict[str, Item]] = {}
+
+    def add(it: Item) -> Optional[Path]:
+        base = _movie_dir(it, mapper) if it.type == "Movie" else None
+        if base is not None:
+            by_folder.setdefault(str(base), {})[it.id] = it
+        return base
+
+    asked: Set[str] = set()
+    for it in items:
+        base = add(it)
+        if whole_library or base is None or not it.parent_id or it.parent_id in asked:
+            continue
+        try:
+            videos = sum(p.suffix.lower() in VIDEO_EXTS and not is_sample(p) for p in base.iterdir())
+            if videos > 1:
+                asked.add(it.parent_id)
+                for other in jf.iter_items(parent_id=it.parent_id, recursive=False,
+                                           include_item_types=["Movie"]):
+                    add(other)
+        except Exception:
+            logger.debug("could not look for other films in %s", base, exc_info=True)
+
+    def same_film(a: Item, b: Item) -> bool:
+        if a.tmdb_id() and b.tmdb_id():
+            return a.tmdb_id() == b.tmdb_id()
+        return a.name.casefold() == b.name.casefold()
+
+    mine = {it.id for it in items}
+    out: Dict[str, List[Item]] = {}
+    for folder, found in by_folder.items():
+        first, *rest = found.values()
+        if mine & found.keys() and not all(same_film(first, other) for other in rest):
+            out[folder] = [first, *rest]
+    return out
+
+
 def _build_movie_plan(
     item: Item, match: MatchResult, cfg: Config, lib: MovieLibrary,
     mapper: PathMapper, tmdb: TmdbClient, jf: JellyfinClient,
@@ -588,8 +636,9 @@ def _build_movie_plan(
     warnings: Optional[List[Dict[str, object]]] = None,
     trending_index: Optional[Dict[int, int]] = None,
     library_name: Optional[str] = None,
+    shared_folders: Iterable[str] = (),
 ) -> ItemPlan:
-    """Build an ItemPlan for a matched movie."""
+    """Build an ItemPlan for a matched movie (no files in ``shared_folders``)."""
     if match.tmdb_id is None:
         return ItemPlan(
             item_id=item.id, item_name=item.name,
@@ -600,7 +649,7 @@ def _build_movie_plan(
 
     files: List[FileWrite] = []
     base = _movie_dir(item, mapper)
-    if base is None:
+    if base is None or str(base) in shared_folders:
         return ItemPlan(
             item_id=item.id, item_name=item.name,
             media_type="movie", tmdb_id=match.tmdb_id,
@@ -631,7 +680,8 @@ def _build_movie_plan(
     if write_nfo and details is not None:
         try:
             nfo_bytes = movie_nfo(details, match.tmdb_id, fields,
-                                  locked=_field_locks(item.id, config_dir))
+                                  locked=_field_locks(item.id, config_dir),
+                                  countries=cfg.age_rating_countries)
             files.append(FileWrite(
                 target_path=str(base / "movie.nfo"),
                 kind="metadata",
@@ -781,7 +831,8 @@ def _build_tvshow_plan(
     if write_nfo and details is not None:
         try:
             nfo_bytes = tvshow_nfo(details, match.tmdb_id, fields,
-                                   locked=_field_locks(item.id, config_dir))
+                                   locked=_field_locks(item.id, config_dir),
+                                   countries=cfg.age_rating_countries)
             files.append(FileWrite(
                 target_path=str(base / "tvshow.nfo"),
                 kind="metadata",
@@ -1170,7 +1221,7 @@ def _close_sonarr_clients(index: Dict[str, Any]) -> None:
 
 
 def build_sonarr_index(cfg: Config, secrets, *, max_age: float = 0.0,
-                       need: Optional[str] = None) -> Dict[str, Any]:
+                       need: Optional[str] = None, failed: Optional[List[str]] = None) -> Dict[str, Any]:
     """One {tvdbId (str): (SonarrClient, series_row)} index across every
     enabled Sonarr instance with a resolvable API key, built once per plan
     build since GET /api/v3/series returns everything in one call.
@@ -1183,6 +1234,7 @@ def build_sonarr_index(cfg: Config, secrets, *, max_age: float = 0.0,
     overlay preview) reuse a recent series list: that call takes 2-4 s on a
     large Sonarr and ``?tvdbId=`` is no faster. ``need`` is a tvdbId that must
     be found; a reused list without it (a show added since) is fetched again.
+    ``failed`` collects the names of the instances that did not answer.
     """
     index: Dict[str, Any] = {}
     reused = False
@@ -1214,6 +1266,8 @@ def build_sonarr_index(cfg: Config, secrets, *, max_age: float = 0.0,
                     index.setdefault(str(tvdb_id), (client, row))
         except Exception as exc:
             logger.warning("Sonarr instance %r unreachable for status lookups: %s", inst.name, exc)
+            if failed is not None:
+                failed.append(inst.name)
     if reused and need and need not in index:
         _close_sonarr_clients(index)
         return build_sonarr_index(cfg, secrets)
@@ -1233,24 +1287,21 @@ def warm_sonarr(cfg: Config, secrets) -> None:
 def build_trending_data(cfg: Config, secrets):
     """K7b: fetch every configured MDBList trending list once per plan build.
 
-    Returns ``(rank_by_tmdb_id, fetched)``: ``rank_by_tmdb_id`` merges every
-    list with ``rank_overlay`` on (first list in config order wins a tmdb_id;
-    feeds the ``trending_rank`` element); ``fetched`` is
-    ``[(TrendingListConfig, [MdblistListItem])]`` for ``_build_api_actions``.
+    Returns ``[(TrendingListConfig, [MdblistListItem])]``, for
+    ``_build_api_actions`` and ``trending_ranks``.
 
     Best-effort per list: a failed fetch is logged and contributes nothing.
     ``secrets`` as in ``build_sonarr_index``; ``None`` or no saved key ->
-    both values are empty.
+    empty.
     """
-    rank_by_tmdb: Dict[int, int] = {}
     fetched: List[Any] = []
     if secrets is None or not cfg.trending.lists:
-        return rank_by_tmdb, fetched
+        return fetched
     if not cfg.sources.mdblist.enabled:
-        return rank_by_tmdb, fetched
+        return fetched
     api_key = secrets.get("mdblist_key")
     if not api_key:
-        return rank_by_tmdb, fetched
+        return fetched
     from finmeta.sources.mdblist_lists import fetch_list_items
     for lst in cfg.trending.lists:
         if not lst.url or not lst.url.strip():
@@ -1261,11 +1312,25 @@ def build_trending_data(cfg: Config, secrets):
             logger.warning("trending list fetch failed (%r): %s", lst.url, exc)
             continue
         fetched.append((lst, items))
-        if lst.rank_overlay:
-            for it in items:
-                if it.rank <= 10 and it.tmdb_id and it.tmdb_id not in rank_by_tmdb:
-                    rank_by_tmdb[it.tmdb_id] = it.rank
-    return rank_by_tmdb, fetched
+    return fetched
+
+
+def _rows_for(items: Iterable[Any], media_type: str) -> List[Any]:
+    """The rows of an MDBList list that can be a ``media_type`` ("movie" |
+    "tvshow"): on TMDb a movie and a show can have the same id."""
+    kind = "movie" if media_type == "movie" else "show"
+    return [it for it in items if it.tmdb_id and it.media_type in (kind, None)]
+
+
+def trending_ranks(fetched: List[Any], media_type: str) -> Dict[int, int]:
+    """``{tmdb_id: rank}`` of the top 10 on every list with ``rank_overlay`` on
+    (the first list in config order wins an id); feeds ``trending_rank``."""
+    ranks: Dict[int, int] = {}
+    for lst, items in fetched:
+        for it in _rows_for(items, media_type) if lst.rank_overlay else ():
+            if it.rank <= 10:
+                ranks.setdefault(it.tmdb_id, it.rank)
+    return ranks
 
 
 def fetch_seasonal_mdblist_items(cfg: Config, secrets) -> List[Any]:
@@ -1654,6 +1719,20 @@ def _profile_format_rules(lib_cfg, cfg: Config) -> Optional[Dict[str, list]]:
     return out or None
 
 
+def _sorted_for_playlist(items: List[ItemPlan], sort: str,
+                         details: Dict[tuple, Dict[str, Any]]) -> List[ItemPlan]:
+    """Playlist order; an unknown ``sort`` means best rated first."""
+    def of(ip: ItemPlan) -> Dict[str, Any]:
+        return details.get((ip.media_type, ip.tmdb_id), {})
+    if sort == "title":
+        return sorted(items, key=lambda ip: ip.item_name.casefold())
+    if sort in ("year_desc", "year_asc"):
+        return sorted(items, key=lambda ip: of(ip).get("release_date") or "",
+                      reverse=sort == "year_desc")
+    return sorted(items, key=lambda ip: of(ip).get("vote_average") or 0,
+                  reverse=sort != "rating_asc")
+
+
 def _build_api_actions(
     cfg: Config,
     plan_items: List[ItemPlan],
@@ -1663,12 +1742,14 @@ def _build_api_actions(
     trending_fetched: Optional[List[Any]] = None,
     seasonal_mdblist_fetched: Optional[List[Any]] = None,
     managed_names: Optional[Set[str]] = None,
+    items_complete: bool = True,
+    sonarr_complete: bool = True,
 ) -> List[ApiAction]:
     """Build ApiActions from config collections + playlists (O1).
 
     For ``list`` collections: match by explicit TMDb IDs.
-    For ``filter`` collections/playlists: match by year/rating/genres.
-    ``tmdb_collection`` is skipped in v1 (needs TMDb collection data).
+    For ``filter`` collections/playlists: every rule set must match.
+    ``tmdb_collection`` is skipped (the franchises preset covers it).
     ``trending_fetched`` (K7b) is ``build_trending_data``'s second
     return value: ``[(TrendingListConfig, [MdblistListItem])]``.
     ``seasonal_mdblist_fetched`` is ``fetch_seasonal_mdblist_items``'s
@@ -1676,6 +1757,9 @@ def _build_api_actions(
     source, or ``[]`` when not applicable.
     ``managed_names`` are the names of the Jellyfin collections Finmeta owns
     (``_managed_collection_names``); a preset unticked since is deleted.
+    ``items_complete`` / ``sonarr_complete`` False: titles, or their Sonarr
+    status, are missing from ``plan_items`` because a server did not answer.
+    Nothing is removed from a collection on that.
     """
     from finmeta.config.models import (
         Filter, FilterCollection, ListCollection, TmdbCollection,
@@ -1706,8 +1790,19 @@ def _build_api_actions(
     if details_failed:
         logger.warning("TMDb details lookups failed: collections that depend on them "
                        "are left as they are this run")
+    details_failed = details_failed or not items_complete
 
-    def _matches(details: Dict[str, Any], flt) -> bool:
+    # Same rule for the cast/crew lookups, but per collection: only the ones
+    # that ask for people depend on them.
+    people_failed = False
+
+    def _any_of(wanted: Optional[List[str]], have: Iterable[Any]) -> bool:
+        if not wanted:
+            return True
+        return bool({w.strip().lower() for w in wanted} & {str(h or "").lower() for h in have})
+
+    def _matches(details: Dict[str, Any], flt, ip: Optional[ItemPlan] = None) -> bool:
+        nonlocal people_failed
         if flt is None:
             return True
         if flt.year_from is not None or flt.year_to is not None:
@@ -1722,11 +1817,32 @@ def _build_api_actions(
         if flt.min_rating is not None:
             if (details.get("vote_average") or 0) < flt.min_rating:
                 return False
-        if flt.genres:
-            item_genres = {g.get("name") for g in (details.get("genres") or [])}
-            if not any(g in item_genres for g in flt.genres):
+        for wanted, key in ((flt.genres, "genres"), (flt.studios, "production_companies"),
+                            (flt.networks, "networks")):
+            if not _any_of(wanted, (x.get("name") for x in details.get(key) or [])):
                 return False
+        if (flt.actors or flt.directors) and ip is not None:  # last: costs a request per title
+            try:
+                people = tmdb.people(ip.media_type, ip.tmdb_id)
+            except Exception:
+                people_failed = True
+                logger.debug("cast lookup failed for tmdb_id=%s", ip.tmdb_id, exc_info=True)
+                return False
+            creators = [c.get("name") for c in details.get("created_by") or []]
+            return (_any_of(flt.actors, people["cast"])
+                    and _any_of(flt.directors, [*people["directors"], *creators]))
         return True
+
+    def _select(items: Iterable[ItemPlan], flt, what: str) -> Optional[List[ItemPlan]]:
+        """The items a rule picks, or None when a lookup it needs failed."""
+        nonlocal people_failed
+        people_failed = False
+        picked = [ip for ip in items if ip.tmdb_id is not None and _matches(
+            details_cache.get((ip.media_type, ip.tmdb_id), {}), flt, ip)]
+        if people_failed:
+            logger.warning("TMDb cast lookups failed: %s is left as it is this run", what)
+            return None
+        return picked
 
     # Collections. Membership is only fully reconciled ("sync": also removes
     # members, deletes when empty) on a full all-libraries run with
@@ -1748,11 +1864,10 @@ def _build_api_actions(
                 if ip.tmdb_id in coll.tmdb_ids:
                     add_ids.append(ip.item_id)
         elif isinstance(coll, FilterCollection):
-            for ip in lib_items:
-                if ip.tmdb_id is None:
-                    continue
-                if _matches(details_cache.get((ip.media_type, ip.tmdb_id), {}), coll.filter):
-                    add_ids.append(ip.item_id)
+            picked = _select(lib_items, coll.filter, f"collection {coll.name!r}")
+            if picked is None:
+                continue
+            add_ids = [ip.item_id for ip in picked]
         elif isinstance(coll, TmdbCollection):
             continue  # v1: skip
         if full_sync:
@@ -1766,24 +1881,21 @@ def _build_api_actions(
                 name=coll.name, add_ids=add_ids,
             ))
 
-    # Playlists
-    for pl in cfg.playlists:
-        if library_name and pl.library != library_name:
+    # Playlists: the best N of a whole library, so only on an all-libraries run
+    # (a scoped run sees a part of it). Movies only: a server turns a show added
+    # to a playlist into all of its episodes.
+    for pl in cfg.playlists if library_name is None and not details_failed else []:
+        lib = cfg.libraries.get(pl.library)
+        if lib is None or lib.type != "movies" or not getattr(lib, "enabled", False):
             continue
-        matched = []
-        for ip in plan_items:
-            if ip.tmdb_id is None:
-                continue
-            details = details_cache.get((ip.media_type, ip.tmdb_id), {})
-            if _matches(details, pl.filter):
-                matched.append((ip.item_id, details.get("vote_average") or 0))
-        matched.sort(key=lambda x: x[1], reverse=True)
-        add_ids = [iid for iid, _ in matched[: pl.limit]]
-        if add_ids:
-            actions.append(ApiAction(
-                action="create", kind="playlist",
-                name=pl.name, add_ids=add_ids,
-            ))
+        picked = _select((ip for ip in plan_items if ip.library in (None, pl.library)),
+                         pl.filter, f"playlist {pl.name!r}")
+        if picked is None:
+            continue
+        actions.append(ApiAction(
+            action="sync" if cfg.sync_mode == "sync" else "create", kind="playlist",
+            name=pl.name, user=pl.user,
+            add_ids=[ip.item_id for ip in _sorted_for_playlist(picked, pl.sort, details_cache)[: pl.limit]]))
 
     # K7a: optional per-status collections (e.g. "New Season Soon").
     # Named from the status KEY (title-cased), not STATUS_LABELS -- those are
@@ -1794,22 +1906,31 @@ def _build_api_actions(
         for ip in plan_items:
             if ip.media_type == "tvshow" and ip.tv_status:
                 by_status.setdefault(ip.tv_status, []).append(ip.item_id)
-        for status, add_ids in by_status.items():
+        status_sync = full_sync and sonarr_complete and bool(by_status)
+        for status in STATUS_LABELS:
+            add_ids = by_status.get(status, [])
             name = cfg.status_overlay.collection_names.get(status) or status.replace("_", " ").title()
-            actions.append(ApiAction(
-                action="create", kind="collection",
-                name=name, add_ids=add_ids,
-            ))
+            # No show has this status any more: empty the collection Finmeta made for it.
+            if add_ids or (status_sync and name in (managed_names or ())):
+                actions.append(ApiAction(
+                    action="sync" if status_sync else "create", kind="collection",
+                    name=name, add_ids=add_ids,
+                ))
 
-    # K7b: trending collections. Each list's tmdb_ids are matched against
+    # K7b: trending collections. Each list's titles are matched against
     # plan_items (movies AND shows); titles not in a managed library are
-    # not matched (K7b is library-only).
+    # not matched (K7b is library-only). A list that could not be read, or came
+    # back empty, removes nothing from its collection.
+    read = [lst for lst, items in (trending_fetched or []) if items]
     for lst, items in (trending_fetched or []):
-        wanted = {it.tmdb_id for it in items if it.tmdb_id}
-        add_ids = [ip.item_id for ip in plan_items if ip.tmdb_id in wanted]
-        if add_ids:
+        wanted = {(kind, it.tmdb_id) for kind in ("movie", "tvshow") for it in _rows_for(items, kind)}
+        add_ids = [ip.item_id for ip in plan_items if (ip.media_type, ip.tmdb_id) in wanted]
+        list_sync = full_sync and all(
+            other in read for other in cfg.trending.lists
+            if other.collection_name == lst.collection_name and (other.url or "").strip())
+        if add_ids or (list_sync and lst.collection_name in (managed_names or ())):
             actions.append(ApiAction(
-                action="create", kind="collection",
+                action="sync" if list_sync else "create", kind="collection",
                 name=lst.collection_name, add_ids=add_ids,
             ))
 
@@ -1899,7 +2020,7 @@ def _build_api_actions(
         # Award presets: movies whose TMDb id is among the award's Wikidata winners.
         for preset_id in active:
             preset = KNOWN_PRESETS.get(preset_id)
-            if preset is None or preset.kind != "award":
+            if preset is None or preset.kind != "award" or not items_complete:
                 continue
             try:
                 winners = award_winner_tmdb_ids(preset.award_qid, cache=getattr(tmdb, "_cache", None))
@@ -1919,7 +2040,7 @@ def _build_api_actions(
             preset = KNOWN_PRESETS.get(preset_id)
             if preset is None or preset.kind != "tv_status":
                 continue
-            if shows and not status_known:
+            if (shows and not status_known) or not sonarr_complete or not items_complete:
                 continue  # Sonarr unreachable/not set up: leave the collection as it is
             actions.append(ApiAction(
                 action="sync", kind="collection", name=preset.label,
@@ -1972,9 +2093,7 @@ def _build_api_actions(
                     }
                 return keyword_cache[tmdb_id]
 
-            mdblist_wanted = {
-                it.tmdb_id for it in (seasonal_mdblist_fetched or []) if it.tmdb_id
-            }
+            mdblist_wanted = {it.tmdb_id for it in _rows_for(seasonal_mdblist_fetched or [], "movie")}
 
             for holiday in SEASONAL_CALENDAR:
                 add_ids = []
@@ -2092,6 +2211,19 @@ def _server_supported(jf: Any, actions: List[ApiAction]) -> Tuple[List[ApiAction
         error="this media server does not support collections/playlists; skipped")]
 
 
+def _left_out(missing: List[str], unasked: int) -> List[Dict[str, object]]:
+    """Plan warnings for the titles an all-libraries run could not see."""
+    out: List[Dict[str, object]] = [{
+        "provider": "server", "count": 1,
+        "error": f"library {name!r} was not found on the media server, so collections are left as they "
+                 "are. Was it renamed? Turn the old name off under Libraries."} for name in missing]
+    if unasked:
+        out.append({"provider": "tmdb", "count": unasked,
+                    "error": "TMDb answered with an error while titles were looked up; they were skipped, "
+                             "and collections are left as they are"})
+    return out
+
+
 def _needs_tv_status(cfg: Config) -> bool:
     return cfg.status_overlay.create_collections or any(
         getattr(KNOWN_PRESETS.get(p), "kind", None) == "tv_status" for p in cfg.collection_presets)
@@ -2110,21 +2242,26 @@ def build_collections_plan(
     keywords come from the TMDb cache (7 days), so a repeat run only looks up
     titles added since, and the executor's sync only adds/removes the members
     that changed."""
+    from finmeta.engine.plan import ProviderWarning
     language = cfg.language
+    missing: List[str] = []
+    unasked = 0
+    sonarr_failed: List[str] = []
     scoped: List[Tuple[str, Item]] = []
     for name, lib in cfg.libraries.items():
         if not getattr(lib, "enabled", False):
             continue
         jf_lib = jf.get_library(name)
         if jf_lib is None:
+            missing.append(name)
             continue
         scoped.extend((name, it) for it in jf.iter_items(
             parent_id=jf_lib.item_id, recursive=True, include_item_types=["Movie", "Series"]))
 
     sonarr_index: Dict[str, Any] = {}
     if _needs_tv_status(cfg) and any(it.type == "Series" for _, it in scoped):
-        sonarr_index = build_sonarr_index(cfg, secrets)
-    _, trending_fetched = build_trending_data(cfg, secrets)
+        sonarr_index = build_sonarr_index(cfg, secrets, failed=sonarr_failed)
+    trending_fetched = build_trending_data(cfg, secrets)
     seasonal_mdblist_fetched = fetch_seasonal_mdblist_items(cfg, secrets)
 
     plan_items: List[ItemPlan] = []
@@ -2136,6 +2273,7 @@ def build_collections_plan(
             media_type = "movie" if it.type == "Movie" else "tvshow"
             match = match_item(it, tmdb, media_type, language)
             if match.tmdb_id is None:
+                unasked += match.failed
                 unmatched.append(UnmatchedItem(item_id=it.id, name=it.name, reason=match.reason))
                 continue
             st = None
@@ -2155,9 +2293,11 @@ def build_collections_plan(
         cfg, plan_items, tmdb, language, library_name=None,
         trending_fetched=trending_fetched,
         seasonal_mdblist_fetched=seasonal_mdblist_fetched,
-        managed_names=_managed_collection_names(jf, config_dir)))
+        managed_names=_managed_collection_names(jf, config_dir),
+        items_complete=not missing and not unasked, sonarr_complete=not sonarr_failed))
     return WritePlan(items=[], unmatched=unmatched, api_actions=api_actions,
-                     provider_warnings=server_warnings)
+                     provider_warnings=[ProviderWarning(**w) for w in _left_out(missing, unasked)]
+                     + server_warnings)
 
 
 def build_plan(
@@ -2197,6 +2337,9 @@ def build_plan(
         config_dir = DEFAULT_CONFIG_DIR
 
     provider_warnings_raw: List[Dict[str, object]] = []
+    missing: List[str] = []
+    unasked = 0
+    sonarr_failed: List[str] = []
     items: List[Item] = []
     lib_name: Optional[str] = None
     lib_cfg = None
@@ -2248,9 +2391,11 @@ def build_plan(
             ))
     else:
         # All libraries
-        for name in cfg.libraries:
+        for name, lib in cfg.libraries.items():
             jf_lib = jf.get_library(name)
             if jf_lib is None:
+                if getattr(lib, "enabled", False):
+                    missing.append(name)
                 continue
             lib_items = list(jf.iter_items(
                 parent_id=jf_lib.item_id, recursive=True,
@@ -2299,9 +2444,11 @@ def build_plan(
                 cfg, secrets, max_age=SONARR_ROWS_TTL,
                 need=(items[0].provider_ids or {}).get("Tvdb"))
         else:
-            sonarr_index = build_sonarr_index(cfg, secrets)
+            sonarr_index = build_sonarr_index(cfg, secrets, failed=sonarr_failed)
     # K7b: one MDBList trending fetch per list for the whole build.
-    trending_rank_by_tmdb, trending_fetched = build_trending_data(cfg, secrets)
+    trending_fetched = build_trending_data(cfg, secrets)
+    movie_ranks = trending_ranks(trending_fetched, "movie")
+    show_ranks = trending_ranks(trending_fetched, "tvshow")
     # Christmas's MDBList source (Adaptive Seasonal Collections).
     seasonal_mdblist_fetched = fetch_seasonal_mdblist_items(cfg, secrets)
 
@@ -2333,6 +2480,17 @@ def build_plan(
             streams_by_id = jf.get_items_media_streams_raw(need_ids, batch_size=batch_size)
         except Exception as exc:
             logger.warning("batched media-stream fetch failed (%s); falling back per item", exc)
+
+    shared_folders = _shared_movie_folders(
+        [it for it in items if not is_multi or getattr(
+            cfg.libraries.get(getattr(it, "_lib_name", None)), "enabled", False)],
+        jf, mapper, whole_library=is_multi or (item_id is None and limit is None))
+    for folder, films in shared_folders.items():
+        provider_warnings_raw.append({
+            "provider": "folders", "count": len(films),
+            "error": f"{folder} holds {len(films)} different films. Artwork and NFO files belong to a "
+                     "folder, so the films would overwrite each other's: nothing is written there. "
+                     "Give each film its own folder."})
 
     # Group items by their parent library if multi-library
     # For single library, all items use that library config
@@ -2368,6 +2526,7 @@ def build_plan(
         if item.type == "Series":
             match = match_item(item, tmdb, "tvshow", language)
             if match.tmdb_id is None:
+                unasked += match.failed
                 # Like the Movie branch: an unmatched show must land in
                 # plan.unmatched with a reason, or it vanishes from both lists
                 # and GET /api/items/{id}/plan 404s without one.
@@ -2380,11 +2539,12 @@ def build_plan(
                 streams=streams_by_id.get(target_by_item.get(item.id, "")),
                 warnings=provider_warnings_raw,
                 sonarr_index=sonarr_index,
-                trending_index=trending_rank_by_tmdb,
+                trending_index=show_ranks,
                 library_name=item_library_name,
             )
         elif item.type == "Movie":
             match = match_item(item, tmdb, "movie", language)
+            unasked += match.tmdb_id is None and match.failed
             if match.tmdb_id is None:
                 unmatched.append(UnmatchedItem(
                     item_id=item.id, name=item.name, reason=match.reason))
@@ -2394,8 +2554,9 @@ def build_plan(
                 sources, language, lang_fallback, config_dir,
                 streams=streams_by_id.get(target_by_item.get(item.id, "")),
                 warnings=provider_warnings_raw,
-                trending_index=trending_rank_by_tmdb,
+                trending_index=movie_ranks,
                 library_name=item_library_name,
+                shared_folders=shared_folders,
             )
         else:
             # Season or Episode — skip for v1 (need parent series context)
@@ -2414,7 +2575,10 @@ def build_plan(
         trending_fetched=trending_fetched,
         seasonal_mdblist_fetched=seasonal_mdblist_fetched,
         managed_names=_managed_collection_names(jf, config_dir) if lib_name is None else None,
+        items_complete=not missing and not unasked, sonarr_complete=not sonarr_failed,
     ))
+    if is_multi:
+        provider_warnings_raw += _left_out(missing, unasked)
 
     mdb = (sources or {}).get("mdblist")
     if getattr(mdb, "limit_reached", False) is True:

@@ -321,8 +321,8 @@ def test_retry_conflicts_with_a_run_in_progress(ctx_factory):
 
 def test_retry_of_a_still_running_run_is_refused(ctx_factory):
     ctx = ctx_factory(dry_run=False)
-    _run(ctx, "r1", action="plan", scope="all", status="running")
-    with _client(ctx) as client:
+    with _client(ctx) as client:  # started first: a run from before the start counts as failed
+        _run(ctx, "r1", action="plan", scope="all", status="running")
         r = client.post("/api/activity/r1/retry")
     assert r.status_code == 409
     assert "still running" in r.json()["detail"]

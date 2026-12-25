@@ -4,6 +4,55 @@ What changed in each Finmeta release, written for the people running it.
 Each version also has a page under [Releases](https://github.com/Virtext/finmeta/releases),
 built from this file, and a matching Docker image: `ghcr.io/virtext/finmeta:<version>`.
 
+## [Unreleased]
+
+### New
+- **Several media servers at once.** Add your other Jellyfin, Emby or Silo servers under Settings → Servers (the connection to your media server has moved there from Local services, your settings are unchanged) and switch between them in the menu. Each has its own libraries, settings, history, schedules and address, so two browser tabs can show two servers, and they can plan and scan at the same time. Your present server stays exactly as it is. If two servers share media folders, the one that wrote a file first keeps it and the other leaves it alone. A new server starts as a dry run with every library off. Make one backup per server.
+- **Assistant.** Write what you want in your own words, for example "horror films from the 90s", and get a proposal for a collection, a playlist, a plan or a scan. You can change it, save it or drop it: the assistant never changes anything itself. Off by default. It works with a model on your own network (Ollama, llama.cpp, LM Studio) or a cloud service (ChatGPT, Gemini, Claude), and is sent your sentence, library names and the number of findings per health check, never user names or full paths. You can follow up on an answer, for example "make it 20 instead".
+- **Ask the assistant about a title.** "Why does this film show up for children?" or "is the data for this film right?": it looks the title up on your media server and on TMDb, explains what it found, and suggests a corrected title, genres, age rating, date, description or match. You can change the suggestion before you save it. It cannot delete or move anything. This uses the same switch as the review in Health.
+- **Choose whose age ratings come first.** Settings → General → `age_rating_countries`, for example `NO, SE, DE`. Before, the US rating was always used first, and many older films for adults are rated `G` there, so they could show up among children's films. Empty keeps it as it was. A change rewrites the metadata file of the titles it affects on the next apply.
+- **The assistant can go through Health.** Press "Let the assistant look" and it judges the findings that have no plain fix: which title a wrong match really is, which copy of a duplicate is better, which low-resolution posters are worth replacing, and what you can safely hide. You get a list with reasons and approve all of it or one at a time. Nothing changes before that, and it cannot delete or move files: about duplicates it only gives advice. It has its own switch, off by default, because the title, year, metadata, file and folder name of those items are then sent to your model.
+- **Undo button in Activity.** A run that wrote files can now be undone from the web interface: overwritten files are restored and new files are deleted. Files changed since the run are left alone, and the undo gets its own log. Undo is refused while `dry_run` is on. `finmeta undo` works as before and now also lists files it could not restore because their backup is gone. Afterwards the media server is asked to read the restored files again (runs made before this version have no record of which titles to refresh; scan the library on the server for those).
+- **Undo last change in Settings.** The button shows what will change back before you confirm, and pressing it again brings the change back.
+- **IMDb ratings without an API key.** Turn on "IMDb datasets" under Settings → External services and Finmeta downloads IMDb's own rating file once a day. The switch existed before but did nothing. MDBList and OMDb are still asked first; move IMDb datasets to the top under Rating sources to save their daily quota.
+- **More rules for your own collections.** Besides year, rating and genre you can now choose studios, TV networks, actors and directors (for shows also creators). Looking up people costs one extra TMDb request per title the first time, and only for titles your other rules let through.
+- **Playlists can be made in the web interface.** Collections → Playlists: pick a user, a movie library, rules, order and how many films. Not on Silo.
+- **Missing films.** Collections → Missing films lists the film series you have a part of and the films you lack. It only shows them: nothing is downloaded or changed.
+- **Health score and "Fix this first".** Health and Overview show one number from 0 to 100: the share of scanned titles with nothing wrong. It is compared with your last scan of the same kind, and the up to three problems that cost the most points are listed, with a fix button where Finmeta can do it.
+- **Fix a wrong match in Finmeta.** Open a title and choose "Wrong title? Fix match", or use the button on a Health finding, then search TMDb by title or id. Finmeta keeps your choice and uses it for artwork, ratings, collections and scans. Nothing is written until you apply. If Finmeta also writes the NFO for that title, your media server gets the right id too; otherwise the server keeps showing its own title until you identify it there.
+- **Before and after for posters.** A title whose poster will change shows the current one beside the new one. For a whole library, run a plan and press "Posters" on it in Activity to see up to 60 of them side by side.
+- **Undo also puts back collections and playlists.** One that someone changed after the run is left alone. A collection the run deleted comes back with its members, but a poster you set by hand on it does not. `finmeta undo` on the command line still restores files only.
+
+### Improved
+- **Undo is safer.** Files are put back in one step, so an interruption never leaves a half-written poster, and one file that cannot be written no longer stops the rest.
+- **Large runs spend less time on bookkeeping.** The list of written files was saved again in full after every file, so it got slower the longer the run was.
+- **Titles fanart.tv or OMDb does not know are asked about once a day** instead of on every run.
+- **The command line works like the web interface.** `finmeta plan` and `finmeta apply` now also find the keys you saved in Settings, and wait if the web interface is writing files.
+- **Settings that do nothing are gone or say so.** The `episode_thumbs` tick box is removed from Profiles. Settings warns if your config still has `episode_thumbs: true` or a `tmdb_collection` entry. Old config files still load. For film series, use the Franchise collections preset.
+
+### Fixed
+- **Collections could be emptied by a fault elsewhere.** If a library had been renamed on the server, or TMDb or Sonarr did not answer, its titles were taken out of your collections. Collections are now left as they are, and the run log says why.
+- **Trending and TV status collections kept old titles.** Titles that left the list, and shows that changed status, are now removed on a full run (with `sync_mode: sync`). A film and a show that share a TMDb number are no longer mixed up.
+- **Two films in the same folder overwrote each other's poster and NFO** on every run. Nothing is written there now, and the run log names the folder. Several versions of one film work as before.
+- **"No TMDb match" was also shown when TMDb was down.** The log now says TMDb could not be asked. Titles with the same name are told apart by the year your media server has.
+- **A run cut off by a restart was shown as running for ever** and could not be repeated or undone. It is now marked as failed when Finmeta starts.
+- **A run where some files failed gave no warning.** It now shows in the bell and sends a notification like other failed runs.
+- **Keys were lost if `FINMETA_SECRET_KEY` changed or was missing.** They are now kept, and Settings tells you they cannot be read. Put the old key back and they work again.
+- **A damaged backup file could be half restored.** The whole file is now checked before anything is changed. Two snapshots in the same minute no longer replace each other.
+- **Keys and addresses are now also hidden in the container log,** and keys with special characters are hidden everywhere.
+- **Login failed with an error for user names with letters like æ, ø and å.** Passwords longer than 72 bytes are now refused with an explanation instead of an error.
+- **With several servers,** one could overwrite files another had just written, and an undo could run in the middle of another server's apply.
+- **Smaller faults:** a plot with invisible control characters made the server reject the whole NFO, settings could be in use without being saved on a full disk, and logging out sometimes did not take effect.
+- **One slow answer no longer ends a whole run.** If your media server or TMDb is slow to answer a question, Finmeta asks up to three times before it gives up, and waits up to 30 seconds for TMDb and fanart.tv instead of 5. If fanart.tv is down, the run goes on without it: artwork it gave before is kept, and the run log shows a warning. If a run still fails, its log says which server did not answer.
+- **Finmeta on a phone.** The account menu, Settings search and the buttons in wide tables were cut off, and an opened title appeared below the whole poster grid.
+- **A title that is gone from the server** gave "Internal Server Error". You now get a short explanation.
+- **Easier to read errors** when a setting is not valid, for example a wrong cron expression.
+- **Overlay Studio:** the color fields covered each other. **Title page:** the headings in the file table were over the wrong columns, and a bright backdrop made the text hard to read.
+- **Dark theme:** some input fields and lists were white. **Keyboard:** posters can now be opened and selected with Enter or Space.
+- **Playlists in the config file did not work properly.** They ignored the chosen user and order, films were added again on every run, and films that no longer matched were never removed. A playlist is now rebuilt on each run over all libraries, only from movie libraries Finmeta manages. **If an older version already made a playlist, delete it on your server once:** Finmeta did not record it as its own, so it now leaves it untouched and says so in the run's log.
+- **Genre rules ignored titles when upper and lower case differed,** although the help said it did not matter.
+- **Collections with more than about 240 new titles failed** on Jellyfin and Emby because the request became too long. They are now sent in parts.
+
 ## [2.5.4] - 2026-12-13
 
 > MDBList ratings work again (Letterboxd, Trakt and Rotten Tomatoes audience), OMDb gives Rotten Tomatoes scores, and the rating source order can be changed in Settings.

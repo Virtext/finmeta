@@ -11,17 +11,23 @@ Stored as ``<config_dir>/managed_collections.json`` (a sorted id list).
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Dict, Iterable, Set
 
 FILENAME = "managed_collections.json"
+logger = logging.getLogger(__name__)
 
 
 def load(config_dir: Path) -> Set[str]:
     p = Path(config_dir) / FILENAME
     try:
-        return set(json.loads(p.read_text(encoding="utf-8")).get("ids", []))
+        return set(json.loads(p.read_text(encoding="utf-8"))["ids"])
     except FileNotFoundError:
+        return set()
+    except (ValueError, KeyError, TypeError):
+        # Empty is the safe side: collections are left alone until handed over again.
+        logger.error("%s is damaged: no collection counts as managed by Finmeta", p)
         return set()
 
 

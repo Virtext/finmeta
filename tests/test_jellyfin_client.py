@@ -383,6 +383,13 @@ class TestGetItems:
 
 class TestGetItemsPage:
     @respx.mock
+    def test_pages_always_have_a_tie_breaker(self):
+        route = respx.get(f"{BASE}/Items").mock(return_value=httpx.Response(200, json={"Items": []}))
+        with JellyfinClient(BASE, token="tok", user_id="uid") as c:
+            c.get_items_page(limit=50, start_index=0, sort_by=["SortName"])
+        assert route.calls[0].request.url.params["sortBy"] == "SortName,Id"
+
+    @respx.mock
     def test_sends_limit_start_index_types_sort(self):
         route = respx.get(f"{BASE}/Items").mock(
             return_value=httpx.Response(200, json={

@@ -15,6 +15,8 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 import httpx
 
+from finmeta import retry
+
 from .client import JellyfinClient, JellyfinError
 from .types import Item
 
@@ -96,9 +98,11 @@ class SiloClient(JellyfinClient):
 
     def _v2_send(self, method: str, path: str, **kw: Any) -> httpx.Response:
         """One v2 request; a 429 is retried after Retry-After (capped)."""
+        def ask() -> httpx.Response:
+            return self._v2.request(method, path, **kw)
         for attempt in range(_RATE_LIMIT_RETRIES + 1):
             try:
-                resp = self._v2.request(method, path, **kw)
+                resp = retry.read(ask) if method == "GET" else ask()
             except httpx.TransportError as exc:
                 self._unreachable(exc)
                 raise
@@ -293,6 +297,10 @@ class SiloClient(JellyfinClient):
 
     def _members(self, collection_id: str) -> List[Dict[str, Any]]:
         return self._paged(f"/admin/collections/{collection_id}/items")
+
+    def collection_has(self, collection_id: str, item_id: str) -> bool:
+        cid = self._content_id(item_id)[1]  # no listing of the whole server to map the members
+        return any(m.get("media_item_id") == cid for m in self._members(collection_id))
 
     def get_items(self, *, parent_id: Optional[str] = None,
                   include_item_types: Optional[Sequence[str]] = None, **kw: Any) -> List[Item]:

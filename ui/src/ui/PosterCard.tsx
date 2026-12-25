@@ -16,6 +16,12 @@ export interface PosterCardProps {
   onToggleSelect?: () => void;
 }
 
+// Enter and Space do what a click does, for the elements that are not real buttons.
+const onKey = (fn?: () => void) => (e: React.KeyboardEvent) => {
+  if (!fn || (e.key !== 'Enter' && e.key !== ' ')) return;
+  e.preventDefault(); e.stopPropagation(); fn();
+};
+
 // Renders real artwork via `imageUrl` when the caller has one; falls back to
 // a plain tinted panel (never a stand-in "poster-looking" graphic) so it is
 // never mistaken for real artwork in the gallery or an empty state.
@@ -34,7 +40,8 @@ export function PosterCard({
 
   return (
     <div className={cls}>
-      <div className="fm-poster__shot" onClick={onClick} role={onClick ? 'button' : undefined} tabIndex={onClick ? 0 : undefined}>
+      <div className="fm-poster__shot" onClick={onClick} role={onClick ? 'button' : undefined}
+           aria-label={onClick ? title : undefined} tabIndex={onClick ? 0 : undefined} onKeyDown={onKey(onClick)}>
         {imageUrl && !failed ? (
           <img src={imageUrl} alt={title} loading="lazy" onError={() => setFailed(true)} />
         ) : (
@@ -45,6 +52,8 @@ export function PosterCard({
         {selectable && (
           <span
             className="fm-poster__check"
+            role="checkbox" aria-checked={!!selected} aria-label={`Select ${title}`} tabIndex={0}
+            onKeyDown={onKey(onToggleSelect)}
             onClick={(e) => { e.stopPropagation(); onToggleSelect?.(); }}
           >
             {selected && <Icon name="check" size={11} />}

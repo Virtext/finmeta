@@ -29,6 +29,11 @@ _DEFAULT_KEY_ENVS = frozenset({"JELLYFIN_API_KEY", "EMBY_API_KEY", "SILO_API_KEY
 
 
 class ServerConfig(_Strict):
+    name: Optional[str] = Field(
+        default=None, max_length=40,
+        description="Name shown in Finmeta when you have several servers.",
+        json_schema_extra={"help": "What this server is called in the server menu, e.g. `Living room`. "
+        "Empty = the server type. Easiest to change under Settings, Servers."})
     type: Literal["jellyfin", "emby", "silo"] = Field(
         default="jellyfin",
         description="Which media server Finmeta talks to.",
@@ -899,13 +904,36 @@ class Filter(_Strict):
     min_rating: Optional[float] = Field(
         default=None,
         description="Minimum rating threshold (0-10 scale).",
-        json_schema_extra={"help": "Only include items rated at least this high (on a 0-10 scale, "
-        "matching the rating Finmeta computes). Empty = no minimum."})
+        json_schema_extra={"help": "Only include items with at least this TMDb rating (0-10). "
+        "Empty = no minimum."})
     genres: Optional[List[str]] = Field(
         default=None,
         description="Restrict to these genres (match any).",
         json_schema_extra={"help": "Only include items with any of these genres (case-insensitive, "
         "match any). Empty = any genre."})
+    studios: Optional[List[str]] = Field(
+        default=None,
+        description="Restrict to these studios (match any).",
+        json_schema_extra={"help": "Only include items made by any of these production companies, named as on "
+        "TMDb (case-insensitive, whole name). Empty = any studio."})
+    networks: Optional[List[str]] = Field(
+        default=None,
+        description="Restrict to these TV networks (match any).",
+        json_schema_extra={"help": "Only include shows from any of these networks or streaming services, named "
+        "as on TMDb (case-insensitive, whole name). Movies have no network, so none match. Empty = "
+        "any network."})
+    actors: Optional[List[str]] = Field(
+        default=None,
+        description="Restrict to titles with these actors (match any).",
+        json_schema_extra={"help": "Only include titles with any of these people in the cast, named as on TMDb "
+        "(case-insensitive, whole name). Costs one extra TMDb request per title the first time; the "
+        "answer is kept for a week. Empty = any cast."})
+    directors: Optional[List[str]] = Field(
+        default=None,
+        description="Restrict to these directors (match any).",
+        json_schema_extra={"help": "Only include titles by any of these directors, named as on TMDb "
+        "(case-insensitive, whole name). For shows this also matches creators. Same extra lookup "
+        "as `actors`. Empty = any director."})
 
 
 class _CollectionBase(_Strict):
@@ -920,21 +948,20 @@ class _CollectionBase(_Strict):
     filter: Optional[Filter] = Field(
         default=None,
         description="Optional filter applied to the library items.",
-        json_schema_extra={"help": "Optional constraints (year range, min rating, genres) applied on "
-        "top of the library. Required for `filter`-type collections; ignored for `tmdb_collection`."})
+        json_schema_extra={"help": "Optional constraints (years, rating, genres, studios, networks, "
+        "actors, directors) applied on top of the library. Required for `filter`-type collections; ignored for `tmdb_collection`."})
 
 
 class TmdbCollection(_CollectionBase):
     type: Literal["tmdb_collection"] = Field(
         description="Collection type discriminator (TMDb collection).",
-        json_schema_extra={"help": "Fixed value `tmdb_collection`. Builds a Jellyfin collection from "
-        "a TMDb collection (films that share a TMDb collection id). Needs at least `min_items` "
-        "matches."})
+        json_schema_extra={"help": "Not supported: Finmeta never builds this type. It is only "
+        "accepted so older config files still load. For film series, use the Franchise "
+        "collections preset instead."})
     min_items: int = Field(
         default=2,
-        description="Minimum matched items before the collection is created.",
-        json_schema_extra={"help": "Only create the collection if at least this many library items "
-        "match it. Default 2 (avoids near-empty collections)."})
+        description="Not used (no effect).",
+        json_schema_extra={"help": "Not used: `tmdb_collection` entries are never built."})
 
 
 class FilterCollection(_CollectionBase):
@@ -944,7 +971,7 @@ class FilterCollection(_CollectionBase):
         "match the `filter`. The `filter` is required for this type."})
     filter: Filter = Field(
         description="Filter that defines membership.",
-        json_schema_extra={"help": "The filter (year range, min rating, genres) that selects which "
+        json_schema_extra={"help": "The rules that select which "
         "library items belong to this collection. Required for `filter` collections."})
 
 
@@ -972,16 +999,16 @@ class Playlist(_Strict):
         "playlists you define."})
     user: str = Field(
         description="Jellyfin username the playlist is created for.",
-        json_schema_extra={"help": "The Jellyfin user the playlist is created under. Must exist in "
-        "Jellyfin. Used for user-scoped playlists."})
+        json_schema_extra={"help": "The user on the media server who owns the playlist and sees it. "
+        "The name must exist there."})
     library: str = Field(
         description="Library the playlist is built from.",
-        json_schema_extra={"help": "The library (key from `libraries`) whose items fill the playlist. "
-        "Must reference a configured library."})
+        json_schema_extra={"help": "The movie library (key from `libraries`) whose items fill the "
+        "playlist. TV libraries are skipped: the server would add every episode of a show."})
     filter: Optional[Filter] = Field(
         default=None,
         description="Optional filter selecting playlist items.",
-        json_schema_extra={"help": "Optional constraints (year range, min rating, genres) selecting "
+        json_schema_extra={"help": "Optional rules, the same as for collections, selecting "
         "which items fill the playlist. Empty = all items in the library."})
     limit: int = Field(
         default=20,
@@ -1338,6 +1365,51 @@ class Schedule(_Strict):
 # top-level config
 # ---------------------------------------------------------------------------
 
+class AssistantConfig(_Strict):
+    enabled: bool = Field(
+        default=False,
+        description="Turn the assistant on.",
+        json_schema_extra={"help": "Off by default. When on, the Assistant page turns a sentence into a proposal "
+        "for a collection, a playlist, a plan or a scan. It never changes anything: you accept "
+        "or drop each proposal. What you write, the names of your libraries and the number of "
+        "findings per health check are sent to the model server you choose here. Titles are only "
+        "sent if you also turn on match suggestions. User names and full paths never are."})
+    suggest_matches: bool = Field(
+        default=False,
+        description="Let the assistant look up titles, explain them and suggest corrections.",
+        json_schema_extra={"help": "Off by default. When on, you can ask the assistant about a film or show "
+        "(why it shows up where it does, whether its data is right), and Health can let it judge the findings that "
+        "have no plain fix: the right title for a wrong match, duplicates, low quality. For those titles the "
+        "metadata, the library, what Health found, and the names of the file and its folder are sent to the model server. It only suggests: you accept each "
+        "correction, and it cannot delete or move anything."})
+    url: str = Field(
+        default="",
+        description="Address of the model server, up to and including /v1.",
+        json_schema_extra={"help": "Any server with an OpenAI-style chat API, for example Ollama "
+        "(`http://192.168.1.10:11434/v1`), llama.cpp, LM Studio, or a cloud service with its key: "
+        "ChatGPT `https://api.openai.com/v1`, Gemini `https://generativelanguage.googleapis.com/v1beta/openai`, "
+        "Claude `https://api.anthropic.com/v1`. A model on "
+        "your own network keeps everything at home."})
+    model: str = Field(
+        default="",
+        description="Name of the model to use.",
+        json_schema_extra={"help": "The model name as the server knows it. The Assistant page can "
+        "list the models once the address is saved. A model that is good at following "
+        "instructions matters more than a large one."})
+    timeout: float = Field(
+        default=300.0, ge=5, le=600,
+        description="Seconds to wait for an answer.",
+        json_schema_extra={"tier": "advanced", "help": "How long Finmeta waits for the model, 5 to 600 seconds. A "
+        "server on your own network that has to load the model first can need several minutes."})
+
+    @field_validator("url")
+    @classmethod
+    def _web_address(cls, v: str) -> str:
+        if v and not v.startswith(("http://", "https://")):
+            raise ValueError("the address must start with http:// or https://")
+        return v.strip()
+
+
 class Config(_Strict):
     dry_run: bool = Field(
         default=True,
@@ -1369,6 +1441,15 @@ class Config(_Strict):
         description="Preferred metadata/artwork language.",
         json_schema_extra={"tier": "basic", "help": "Preferred language for metadata and artwork (BCP-47, e.g. "
         "`en-US`, `en-GB`). Default `en-US`."})
+    age_rating_countries: List[str] = Field(
+        default_factory=list,
+        description="Countries whose age rating is used first.",
+        json_schema_extra={"tier": "basic", "help": "Two-letter country codes in the order you want, for example "
+        "`NO, SE, DE`. Finmeta writes the age rating of the first of them that has one on TMDb, and otherwise "
+        "goes on to the US, Britain and then any other country. Empty (default) starts with the US. Useful when "
+        "films for adults show up for children: the US gives many older films `G`, allowed for all ages. A rating "
+        "from another country than the US is written with its code, like `DE-12`. A change rewrites the metadata "
+        "file of every title it affects on the next apply."})
     artwork_language_fallback: List[Optional[str]] = Field(
         default_factory=lambda: [None],
         description="Ordered artwork language fallbacks (null = textless).",
@@ -1503,6 +1584,11 @@ class Config(_Strict):
         "apply wrote files, the webhook processed a new title, or a health scan found new issues. "
         "Each channel is switched on separately; its token or password lives under Secrets. A "
         "failed notification never fails the run. See NotificationsConfig."})
+    assistant: AssistantConfig = Field(
+        default_factory=AssistantConfig,
+        description="The assistant: a language model that proposes collections, playlists and runs.",
+        json_schema_extra={"help": "Connects Finmeta to a language model of your choice. Set it up on the "
+        "Assistant page. Off by default. See AssistantConfig."})
     backup: BackupConfig = Field(
         default_factory=BackupConfig,
         description="Backup bundle settings (SPEC_S11).",
@@ -1520,6 +1606,14 @@ class Config(_Strict):
         description="Recurring plan/apply runs (cron).",
         json_schema_extra={"help": "Recurring runs. Each has a cron schedule, an action (plan or "
         "apply) and an optional library subset. `apply` is refused while `dry_run` is true."})
+
+    @field_validator("age_rating_countries")
+    @classmethod
+    def _check_countries(cls, v: List[str]) -> List[str]:
+        for c in v:
+            if len(c) != 2 or not (c.isascii() and c.isalpha()):
+                raise ValueError(f"{c!r} is not a two-letter country code like NO, SE or DE")
+        return list(dict.fromkeys(c.upper() for c in v))
 
     @model_validator(mode="after")
     def _migrate_overlays_list_to_auto_profile(self) -> "Config":

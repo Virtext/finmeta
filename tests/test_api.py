@@ -361,6 +361,25 @@ def test_config_undo(client, context):
     assert context.config.dry_run is True
 
 
+def test_config_undo_can_itself_be_undone(client, context):
+    assert client.get("/api/config/previous").json() == {"parsed": None}
+    client.put("/api/config", json={"yaml": CONFIG_YAML.replace("dry_run: true", "dry_run: false")})
+    assert client.get("/api/config/previous").json()["parsed"]["dry_run"] is True
+    client.post("/api/config/undo")
+    assert context.config.dry_run is True
+    client.post("/api/config/undo")
+    assert context.config.dry_run is False
+
+
+def test_config_undo_keeps_the_config_when_the_previous_one_is_invalid(client, context):
+    client.put("/api/config", json={"yaml": CONFIG_YAML.replace("dry_run: true", "dry_run: false")})
+    before = context.config_text()
+    context.last_good_path().write_text("bogus_key: 42\n")
+    assert client.post("/api/config/undo").status_code == 500
+    assert context.config_text() == before
+    assert context.config_error is None
+
+
 def test_config_undo_no_last_good(client, context):
     # No prior put means no last-good file
     r = client.post("/api/config/undo")

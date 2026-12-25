@@ -1,6 +1,6 @@
 """Run routes: start plan/apply, poll job status + log.
 
-Undo is the CLI's ``finmeta undo``; there is no HTTP undo route.
+Undo lives in ``routes_activity`` (``POST /api/activity/{run_id}/undo``).
 
 ``GET /logs/export`` is a one-shot redacted text *download* over the most
 recent runs (Sonarr/Radarr's "Log Files" convention), not a live paginated
@@ -11,11 +11,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Path as PathParam, Query
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
 from finmeta.engine.jobs import get_job_log, get_run, list_runs
+from finmeta.engine.plan import WritePlan
 
 from finmeta.api.deps import get_ctx
 from finmeta.api.run_service import submit_run
@@ -142,6 +143,21 @@ def export_logs(ctx: AppContext = Depends(get_ctx)) -> PlainTextResponse:
         body, media_type="text/plain",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@router.get("/runs/{run_id}/posters")
+def plan_posters(run_id: str = PathParam(pattern=r"^run-\d+-[0-9a-f]+$"),
+                 limit: int = Query(default=12, ge=1, le=60),
+                 ctx: AppContext = Depends(get_ctx)) -> dict:
+    """Posters a saved plan would change, for a look before applying it."""
+    path = ctx.config_dir / "runs" / f"plan-{run_id[4:]}.json"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="the plan of this run is no longer kept")
+    changed = [{"item_id": ip.item_id, "name": ip.item_name, "library": ip.library,
+                "sha256": fw.content_sha256, "source_ref": fw.source_ref}
+               for ip in WritePlan.from_json(path.read_text()).items for fw in ip.files
+               if fw.kind == "poster" and fw.status != "unchanged"]
+    return {"total": len(changed), "posters": changed[:limit]}
 
 
 @router.get("/jobs/{job_id}")

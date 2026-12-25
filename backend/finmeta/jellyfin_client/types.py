@@ -93,6 +93,8 @@ class Item:
     studios: List[str] = field(default_factory=list)
     # Only serialized when ItemFields "ChildCount" is asked for (collection manager).
     child_count: Optional[int] = None
+    # provider_ids holds the id the user chose, not the server's (JellyfinClient.id_fixes).
+    id_fixed: bool = False
 
     @classmethod
     def _parse_int(cls, v) -> Optional[int]:

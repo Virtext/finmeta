@@ -386,7 +386,7 @@ def check_metadata_fields(
                 detail={"path": item.path or "",
                         "note": "No TMDb/IMDb/TVDb id, so Finmeta cannot look this "
                                 "item up at all -- no artwork, no metadata, no "
-                                "overlays. Identify it in Jellyfin first."},
+                                "overlays. Open it here and use Fix match, or identify it in Jellyfin."},
             ))
             continue
         if not (item.overview or "").strip():
@@ -456,8 +456,8 @@ def check_metadata_match(
       a year off TMDb's. This is the practical "wrong metadata" detector: a
       year that far out almost always means the wrong title.
 
-    Both are ``external``: the provider id and the year live in Jellyfin's
-    database, and Finmeta has no manual-id override (SPEC_S10 §L D5).
+    Both are ``external``: no apply can fix them. The user picks the right
+    title (PUT /api/items/{id}/match) or identifies the item in Jellyfin.
 
     An item that already carries a TMDb id matches with no network call at
     all; the per-item cost here is the details lookup, and only for items
@@ -476,15 +476,20 @@ def check_metadata_match(
         except Exception as exc:
             logger.warning("TMDb match failed for %s: %s", item.name, exc)
             continue
+        if match.failed:
+            logger.warning("%s", match.reason)
+            continue
         if match.tmdb_id is None:
             out.append(Finding(
                 **base, check_code="metadata.tmdb_unmatched", severity="error",
                 fix_kind="external",
                 detail={"reason": match.reason, "path": item.path or "",
-                        "note": "Set the right provider id on the item in Jellyfin; "
+                        "note": "Open it here and use Fix match, or identify it in Jellyfin. "
                                 "Finmeta never guesses a match."},
             ))
             continue
+        if item.id_fixed:
+            continue          # the user picked this title; the server's year is the old one's
         if not item.production_year:
             continue          # nothing to compare -- missing_year covers it
         tmdb_year = _tmdb_year(tmdb, media_type, match.tmdb_id, language)
@@ -936,7 +941,7 @@ def _unidentified_artwork_is_external(findings: List[Finding], items: Sequence[I
             f.fix_kind = "external"
             f.detail = {**(f.detail or {}),
                         "note": "Not identified (no TMDb/IMDb/TVDb id), so no source can be "
-                                "looked up. Identify it in Jellyfin first, then rescan."}
+                                "looked up. Identify it in Jellyfin or use Fix match here, then rescan."}
     return findings
 
 

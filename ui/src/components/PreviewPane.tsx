@@ -7,6 +7,8 @@ import { FileStatusBadge, StatusBadge } from '../badges';
 import CandidatePicker from './CandidatePicker';
 import ExplainPanel from './ExplainPanel';
 import FieldLocks from './FieldLocks';
+import FixMatch from './FixMatch';
+import { useServerInfo } from '../serverCaps';
 
 interface Props {
   item: ItemLightView | null;
@@ -49,6 +51,7 @@ function posterOverlayUrl(files: FileWrite[]): { src: string; fallback: string }
 }
 
 export default function PreviewPane(p: Props) {
+  const server = useServerInfo().name;
   const [seasons, setSeasons] = useState<SeasonView[]>([]);
   const itemId = p.item?.item_id;
   const isSeries = p.item?.media_type === 'tvshow';
@@ -63,18 +66,19 @@ export default function PreviewPane(p: Props) {
 
   if (!p.item) {
     return (
-      <main className="preview empty">
+      <section className="preview empty">
         <div className="placeholder">
           <img src="/finmeta-icon.svg" alt="" className="placeholder-logo" />
           <p>{p.loading ? 'Building plan…' : 'Select an item to see its preview.'}</p>
         </div>
-      </main>
+      </section>
     );
   }
 
   const files = p.plan?.plan.files ?? [];
   const backdrop = posterUrl(files, 'backdrop');
   const poster = posterOverlayUrl(files);
+  const newPoster = files.find((f) => f.kind === 'poster' && f.status === 'update');
   const logo = posterUrl(files, 'logo');
   const themeSong = findFile(files, 'theme_song');
 
@@ -118,16 +122,25 @@ export default function PreviewPane(p: Props) {
   );
 
   return (
-    <main className="preview" style={backdrop ? { backgroundImage: `url(${backdrop})` } : undefined}>
+    <section className="preview" style={backdrop ? { '--backdrop': `url(${backdrop})` } as React.CSSProperties : undefined}>
       <div className="preview-scroller">
         <div className="preview-card-row">
+          {newPoster && (
+            <div className="poster-card">
+              <img className="poster-img" alt={`${p.item.item_name} poster now`}
+                   src={itemImageUrl(p.item.item_id, 'poster', 320, newPoster.content_sha256)} />
+              <div className="poster-title">Now</div>
+            </div>
+          )}
           {/* Jellyfin-style poster card (planned / overlaid poster). */}
           <div className="poster-card">
             {poster ? (
               <img
                 className="poster-img" src={poster.src} alt={`${p.item.item_name} poster`}
+                key={poster.src}
                 onError={(e) => {
-                  if (e.currentTarget.src !== poster.fallback) e.currentTarget.src = poster.fallback;
+                  // .src reads back absolute: compare the end, or a dead fallback reloads forever
+                  if (!e.currentTarget.src.endsWith(poster.fallback)) e.currentTarget.src = poster.fallback;
                 }}
               />
             ) : !p.plan && p.loading ? (
@@ -144,7 +157,7 @@ export default function PreviewPane(p: Props) {
                 <StatusBadge status={p.plan.status} />
               </div>
             )}
-            <div className="poster-title">{p.item.item_name}</div>
+            <div className="poster-title">{newPoster ? 'After apply' : p.item.item_name}</div>
           </div>
 
           <div className="preview-info">
@@ -156,6 +169,13 @@ export default function PreviewPane(p: Props) {
               {/* S9g1/K7a: TV show status from Sonarr, when detected. */}
               {p.plan?.plan?.tv_status ? ` · ${p.plan.plan.tv_status.replace(/_/g, ' ')}` : ''}
             </div>
+
+            {p.plan?.matched_by === 'manual' && !files.some((f) => f.kind === 'metadata') && (
+              <p className="field-hint muted">
+                Finmeta uses the title you picked, but writes no NFO for it here. {server} keeps showing its own
+                title until you identify it there too.
+              </p>
+            )}
 
             {logo && <img className="logo-img" src={logo} alt="logo" />}
 
@@ -203,7 +223,7 @@ export default function PreviewPane(p: Props) {
         {p.plan && (
           <table className="meta-table">
             <thead>
-              <tr><th>File</th><th>Kind</th><th>Status</th><th>Target path</th><th></th></tr>
+              <tr><th>File</th><th>Status</th><th>Target path</th><th>Source</th><th></th></tr>
             </thead>
             <tbody>
               {files.filter((f) => !seasons.some((x) => x.number === f.meta?.season)).map((f, i) => fileRow(f, i))}
@@ -247,12 +267,13 @@ export default function PreviewPane(p: Props) {
         )}
 
         {p.plan && <ExplainPanel plan={p.plan} />}
+        <FixMatch key={p.item.item_id} itemId={p.item.item_id} onChanged={p.onCandidateSelected} />
         <FieldLocks itemId={p.item.item_id} onChanged={p.onSkipChanged} />
 
         <CandidatePicker
           itemId={p.item.item_id} seasons={seasons} onSeasonsChange={setSeasons}
           onSelected={p.onCandidateSelected} />
       </div>
-    </main>
+    </section>
   );
 }

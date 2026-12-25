@@ -594,6 +594,8 @@ class TestApplyNoop:
                             config_dir=cfg_dir, db_path=db, poll_timeout=0.1)
         assert result.files_written == 1
         jf.refresh_item.assert_called_with("mov001")
+        # undo asks the same item to re-read the file
+        assert load_manifest("r1", config_dir=cfg_dir).files[0].item_id == "mov001"
 
 
     def test_silo_pins_the_written_images_after_refresh(self, tmp_path: Path):

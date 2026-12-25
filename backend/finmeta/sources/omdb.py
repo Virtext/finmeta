@@ -14,6 +14,7 @@ from finmeta.sources.cache import SqliteCache, cache_key
 from finmeta.sources.tmdb import RateLimiter
 
 TTL = 7 * 86400  # 7 days
+NOT_FOUND_TTL = 86400  # OMDb does not know the title: ask again tomorrow
 BASE_URL = "https://www.omdbapi.com/"
 
 
@@ -79,11 +80,15 @@ class OMDbClient:
         except httpx.HTTPError as exc:
             raise OMDbError(f"OMDb request failed: {exc}") from exc
 
-        data = r.json()
-        if r.status_code != 200 or data.get("Response") != "True":
-            # Title not found or API error — return all None (graceful degrade)
-            return {"imdb": None, "rt_critic": None, "metacritic": None}
-
+        if r.status_code != 200:  # used-up quota, wrong key, or OMDb is down
+            return _extract_ratings({})
+        try:
+            data = r.json()
+        except ValueError as exc:
+            raise OMDbError("OMDb did not answer with JSON") from exc
+        if data.get("Response") != "True":
+            self._cache.set(cache_k, {}, NOT_FOUND_TTL)
+            return _extract_ratings({})
         self._cache.set(cache_k, data, TTL)
         return _extract_ratings(data)
 

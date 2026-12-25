@@ -1,9 +1,10 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  cancelActiveRun, clearQueuedRuns, dropQueuedItem, dropQueuedLibrary, getActivity, getHelp, getJob, retryRun,
+import { BASE,
+  cancelActiveRun, clearQueuedRuns, dropQueuedItem, dropQueuedLibrary, getActivity, getHelp, getJob, retryRun, undoRun,
 } from '../api';
 import type { ActivityResp, ActivityRun, HelpResp, JobResp } from '../types';
 import HelpIcon from './HelpIcon';
+import PlanPosters from './PlanPosters';
 import { useServerInfo } from '../serverCaps';
 
 interface Props {
@@ -30,7 +31,7 @@ function latestProgress(job: JobResp | null): string | null {
 }
 
 const ACTION_LABELS: Record<string, string> = {
-  plan: 'Plan', apply: 'Apply', scan: 'Scan',
+  plan: 'Plan', apply: 'Apply', scan: 'Scan', undo: 'Undo',
 };
 
 /** "lib:Filmer" -> "Filmer", "item:abc" -> "one item", "all" -> "all libraries" */
@@ -38,6 +39,7 @@ function scopeLabel(scope: string | null): string {
   if (!scope || scope === 'all') return 'all libraries';
   if (scope.startsWith('lib:')) return scope.slice(4);
   if (scope.startsWith('item:')) return 'one item';
+  if (scope.startsWith('run:')) return `run ${scope.slice(4)}`;
   return scope;
 }
 
@@ -63,6 +65,9 @@ function elapsed(startedAt: string | null): string {
 function counters(run: ActivityRun): string {
   if (run.action === 'apply') {
     return `${run.files_written} written · ${run.files_unchanged} unchanged`;
+  }
+  if (run.action === 'undo') {
+    return `${run.files_written} restored or removed`;
   }
   if (run.action === 'scan') {
     return run.tier && run.tier >= 2 ? 'deep scan' : 'quick scan';
@@ -159,6 +164,21 @@ export default function ActivityPage({ onBack, onOpenHealth }: Props) {
     }
   }, [load]);
 
+  const doUndo = useCallback(async (run: ActivityRun) => {
+    if (!window.confirm(`Undo ${ACTION_LABELS[run.action ?? ''] ?? 'run'} on ${scopeLabel(run.scope)} from ${when(run.started_at)}?\n\n`
+      + 'Files the run overwrote are restored and files it created are deleted. Files changed since then are left alone. '
+      + 'Collections and playlists it changed are put back too, unless someone edited them since. '
+      + 'A later apply makes the changes again.')) return;
+    setMsg(null);
+    try {
+      const r = await undoRun(run.run_id);
+      setMsg(`Undo started — run ${r.job_id}. Its log shows what was restored.`);
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, [load]);
+
   const dropItem = useCallback(async (itemId: string) => {
     try { await dropQueuedItem(itemId); await load(); }
     catch (e) { setError((e as Error).message); }
@@ -172,7 +192,10 @@ export default function ActivityPage({ onBack, onOpenHealth }: Props) {
   // Operator-requested 2026-11-10: a bulk "fix all" can queue hundreds of
   // single-item runs behind whatever is currently running -- dropping
   // them one chip at a time is not realistic at that scale.
+  const [posters, setPosters] = useState<string | null>(null);
   const [clearing, setClearing] = useState(false);
+  const queuedCount = (data?.queued.items.length ?? 0)
+    + (data?.queued.libraries.length ?? 0);
   const clearAllQueued = useCallback(async () => {
     if (!window.confirm(`Drop all ${queuedCount} queued run${queuedCount === 1 ? '' : 's'}? The run already in progress keeps going.`)) return;
     setClearing(true);
@@ -185,7 +208,7 @@ export default function ActivityPage({ onBack, onOpenHealth }: Props) {
     } finally {
       setClearing(false);
     }
-  }, [load]);
+  }, [load, queuedCount]);
 
   // Operator-requested 2026-11-10 (a stuck apply left no way past it):
   // force-releases the run slot. NOT a real cancellation -- there is no
@@ -209,8 +232,6 @@ export default function ActivityPage({ onBack, onOpenHealth }: Props) {
   }, [load]);
 
   const active = data?.active ?? null;
-  const queuedCount = (data?.queued.items.length ?? 0)
-    + (data?.queued.libraries.length ?? 0);
   const failing = useMemo(
     () => (data?.runs ?? []).filter((r) => r.status === 'error').length,
     [data],
@@ -222,7 +243,7 @@ export default function ActivityPage({ onBack, onOpenHealth }: Props) {
       <header className="settings-header">
         <button className="btn settings-back" onClick={onBack}>← Back</button>
         <h2>Activity <HelpIcon help={helpFor('feature.page.activity')} /></h2>
-        <a className="btn" href="/api/logs/export" download>Download log</a>
+        <a className="btn" href={`${BASE}/api/logs/export`} download>Download log</a>
       </header>
 
       <div className="health-bar">
@@ -379,6 +400,12 @@ export default function ActivityPage({ onBack, onOpenHealth }: Props) {
                           )}
                         </td>
                         <td className="activity-actions">
+                          {run.action === 'plan' && run.status === 'ok' && (
+                            <button className="btn btn-ghost" aria-expanded={posters === run.run_id}
+                                    onClick={() => setPosters(posters === run.run_id ? null : run.run_id)}>
+                              {posters === run.run_id ? 'Hide posters' : 'Posters'}
+                            </button>
+                          )}
                           <button className="btn btn-ghost" onClick={() => openLog(run.run_id)}>
                             {expanded === run.run_id ? 'Hide log' : 'Log'}
                           </button>
@@ -396,6 +423,18 @@ export default function ActivityPage({ onBack, onOpenHealth }: Props) {
                           >
                             Retry
                           </button>
+                          {run.undoable && (
+                            <button
+                              className="btn"
+                              disabled={!!active || data.dry_run}
+                              title={active ? 'A run is already in progress'
+                                : data.dry_run ? 'dry_run is true — set it false in config to undo'
+                                : 'Put back the files this run changed'}
+                              onClick={() => doUndo(run)}
+                            >
+                              Undo
+                            </button>
+                          )}
                         </td>
                       </tr>
                       {run.last_error && expanded !== run.run_id && (
@@ -403,6 +442,9 @@ export default function ActivityPage({ onBack, onOpenHealth }: Props) {
                           <td />
                           <td colSpan={5} className="field-msg err">{run.last_error}</td>
                         </tr>
+                      )}
+                      {posters === run.run_id && (
+                        <tr><td colSpan={6}><PlanPosters runId={run.run_id} /></td></tr>
                       )}
                       {expanded === run.run_id && (
                         <tr>

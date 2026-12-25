@@ -241,6 +241,8 @@ def _diff_summary(ctx: AppContext, config_text: Optional[str]) -> Dict[str, Any]
     except yaml.YAMLError as exc:
         raise HTTPException(status_code=422,
                             detail=f"bundle config.yml is not valid YAML: {exc}") from exc
+    if not isinstance(incoming, dict):
+        raise HTTPException(status_code=422, detail="bundle config.yml is not a Finmeta config")
     current = ctx.config.model_dump(mode="json")
     cur_libs = set((current.get("libraries") or {}).keys())
     new_libs = set((incoming.get("libraries") or {}).keys())
@@ -290,6 +292,8 @@ async def inspect_bundle(request: Request,
             "note": "Secrets are not in the bundle and will not be restored; "
                     "re-enter the keys listed in secrets_required afterwards.",
         }
+    except BundleError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     finally:
         parsed.close()
     return summary
@@ -300,7 +304,8 @@ async def restore_bundle(request: Request,
                          ctx: AppContext = Depends(get_ctx)) -> dict:
     """Restore a bundle. Requires ``confirm`` -- this overwrites the config.
 
-    Order matters and the first failure stops everything: the config goes
+    Order matters and the first failure stops everything: the whole bundle is
+    read before anything is written, then the config goes
     first, through ``AppContext.put_config``, so an invalid bundle is rejected
     by the real schema validation before any override row is touched. The
     previous config stays available through the existing config-undo route.
@@ -317,28 +322,24 @@ async def restore_bundle(request: Request,
                    "with confirm=true (inspect it first if unsure)")
     try:
         parsed = Bundle(data)
+        manifest, config_text = parsed.manifest, parsed.config_text
+        overrides, packs = parsed.overrides, parsed.packs
+        parsed.close()
     except BundleError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     restored: Dict[str, Any] = {"config": False, "overrides": {}}
-    manifest = dict(parsed.manifest)
-    try:
-        config_text = parsed.config_text
-        if config_text:
-            try:
-                ctx.put_config(config_text)
-            except Exception as exc:
-                # Schema/validation failure: nothing else has been touched.
-                raise HTTPException(
-                    status_code=422,
-                    detail=ctx.redact(f"bundle config.yml was rejected: {exc}")) from exc
-            restored["config"] = True
-        overrides = parsed.overrides
-        if overrides:
-            restored["overrides"] = ctx.overrides.import_all(overrides, mode)
-        packs = parsed.packs
-    finally:
-        parsed.close()
+    if config_text:
+        try:
+            ctx.put_config(config_text)
+        except Exception as exc:
+            # Schema/validation failure: nothing else has been touched.
+            raise HTTPException(
+                status_code=422,
+                detail=ctx.redact(f"bundle config.yml was rejected: {exc}")) from exc
+        restored["config"] = True
+    if overrides:
+        restored["overrides"] = ctx.overrides.import_all(overrides, mode)
 
     return {
         "restored": restored,

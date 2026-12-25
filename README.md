@@ -101,18 +101,33 @@ questions to Kometa's support channels.
   badges, TV show status — rendered in a style compatible with Kometa's
   defaults, with richer image packs placed by hand under
   the `assets/packs/` folder inside wherever you mounted Finmeta's config volume in Docker (not this repo's own `config/`).
-- **Collections** — preset builders (TMDb collections, genre/year filters,
-  curated lists) plus an "Adaptive Seasonal Collections" toggle that
+- **Several servers** — manage more than one Jellyfin, Emby or Silo server from
+  the same Finmeta, each with its own settings and history. Servers that share
+  media folders never overwrite each other's files.
+- **Assistant** (optional, off by default) — describe a collection or playlist
+  in your own words and get a proposal to accept or drop. Works with a model on
+  your own network or a cloud service. User names and full paths are never sent.
+  Titles, with their metadata, file name and folder name, are sent only if you
+  also let it look up titles and go through Health (its own switch, off by
+  default).
+- **Collections** — preset builders, your own rules (year, rating, genre,
+  studio, network, actor, director) and curated lists, plus an "Adaptive Seasonal Collections" toggle that
   mirrors Kometa's own seasonal calendar (Halloween, Christmas, etc.).
 - **Trending & TV status** via MDBList and Sonarr/Radarr integration.
-- **Playlists** (not on Silo), theme music management, and a scheduler for
+- **Playlists** built from the same rules (not on Silo), a list of films
+  missing from your film series, theme music management, and a scheduler for
   unattended runs.
 - **Library health scanner** — one read-only pass reports missing artwork,
   posters Jellyfin has not picked up, items it never probed, resolution/HDR
   information that disagrees with the filename, low-resolution or unreadable
   artwork, duplicate titles, thin or wrong metadata, missing episodes (via
   Sonarr) and libraries with no path mapping — and fixes the fixable ones
-  from the result list.
+  from the result list. A score from 0 to 100 and a short "fix this first"
+  list show where to start.
+- **Fix match** — pick the right TMDb title for an item your media server
+  has identified wrong, without leaving Finmeta.
+- **Before and after** — see current and planned posters side by side before
+  you apply.
 - **Activity Center** — every plan, apply and scan run, including the ones a
   schedule or Jellyfin's webhook started: what is running, what is queued
   behind it, when each schedule next fires, per-run logs, and retry.

@@ -27,6 +27,7 @@ export function Topbar({ crumb, dryRun, activeRunLabel, theme, onToggleTheme, on
         <span className="fm-topbar__here">{crumb}</span>
       </div>
       <button
+        className="fm-topbar__search" aria-label="Search"
         onClick={onOpenSearch}
         style={{
           display: 'flex', alignItems: 'center', gap: 8, width: 240, maxWidth: '34%',
@@ -36,11 +37,11 @@ export function Topbar({ crumb, dryRun, activeRunLabel, theme, onToggleTheme, on
         }}
       >
         <Icon name="search" size={13} />
-        <span style={{ flex: 1, textAlign: 'left' }}>Search…</span>
-        <span style={{ fontFamily: 'var(--ui-mono)', fontSize: 10.5, border: '1px solid var(--border-strong)', borderRadius: 4, padding: '0 4px' }}>⌘K</span>
+        <span className="fm-topbar__wide" style={{ flex: 1, textAlign: 'left' }}>Search…</span>
+        <span className="fm-topbar__wide" style={{ fontFamily: 'var(--ui-mono)', fontSize: 10.5, border: '1px solid var(--border-strong)', borderRadius: 4, padding: '0 4px' }}>⌘K</span>
       </button>
       <div className="fm-topbar__spacer" />
-      {activeRunLabel && <Badge tone="accent">{activeRunLabel}</Badge>}
+      {activeRunLabel && <span className="fm-topbar__run" title={activeRunLabel}><Badge tone="accent">{activeRunLabel}</Badge></span>}
       {dryRun !== null && (
         <Badge tone={dryRun ? 'warn' : 'ok'}>{dryRun ? 'DRY RUN' : 'LIVE'}</Badge>
       )}

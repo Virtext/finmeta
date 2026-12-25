@@ -303,3 +303,11 @@ def test_media_apps_allows_same_name_across_kinds():
                      "radarr": [{"name": "X", "url": "http://b", "api_key": "k2"}]})
     assert [i.name for i in cfg.media_apps.sonarr] == ["X"]
     assert [i.name for i in cfg.media_apps.radarr] == ["X"]
+
+
+def test_an_invalid_config_is_explained_in_plain_words(tmp_path):
+    p = tmp_path / "config.yml"
+    p.write_text("server: {url: 'http://x'}\nschedules: [{cron: bogus, action: plan}]\n")
+    with pytest.raises(ConfigError) as e:
+        load_config(p)
+    assert str(e.value) == "invalid config: schedules.0.cron: invalid cron expression: 'bogus'"

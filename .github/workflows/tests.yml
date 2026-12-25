@@ -1,8 +1,8 @@
 name: Tests
 
 on:
-  push:
-    branches: [main]
+  # A push to main runs these from docker-publish.yml, which waits for them.
+  workflow_call:
   pull_request:
     branches: [main]
 

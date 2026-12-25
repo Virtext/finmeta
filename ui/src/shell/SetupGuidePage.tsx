@@ -111,7 +111,7 @@ export function SetupGuidePage(): React.ReactElement {
       </div>
 
       <Step n={1} title={`Connect ${server}`}>
-        <p>In <Go to="/settings">Settings</Go> › Local services › Media server, pick
+        <p>In <Go to="/settings">Settings</Go> › Servers, pick
           {' '}<strong>Server type</strong> {server} and fill in:</p>
         <ServerConnection type={type} />
         <p>Press <strong>Test</strong>. It says so when the URL belongs to another server type.</p>
@@ -137,8 +137,8 @@ export function SetupGuidePage(): React.ReactElement {
         <p>{code('dry_run')} is on by default: Finmeta plans but writes nothing. Run a plan from
           {' '}<Go to="/library">Library</Go> and check the preview. Then turn {code('dry_run')} off in
           {' '}<Go to="/settings">Settings</Go> › General and apply that one library.</p>
-        <p>Every apply backs up what it overwrites. <Go to="/activity">Activity</Go> shows each run
-          and its run id; to undo one, run the undo command in Finmeta's container, for example
+        <p>Every apply backs up what it overwrites. <Go to="/activity">Activity</Go> shows each run;
+          press <strong>Undo</strong> on one to put its files back. The command line does the same:
           {' '}{code('docker exec finmeta finmeta undo <run id> --config /config/config.yml')}. Undo restores files;
           collections a run created stay on the server.</p>
       </Step>
@@ -158,7 +158,7 @@ export function SetupGuidePage(): React.ReactElement {
           <li>{type === 'silo'
             ? 'Webhooks are not available with Silo; scheduled runs pick up new titles.'
             : <>A webhook applies new titles as soon as {server} adds them: <Go to="/settings">Settings</Go>
-              {' '}› Local services › Webhook has the steps for {server}.</>}</li>
+              {' '}› Servers › Webhook has the steps for {server}.</>}</li>
         </ul>
       </Step>
     </div>

@@ -44,6 +44,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 
 from finmeta.api.deps import get_ctx
+from finmeta.api.servers import address_prefix
 from finmeta.api.run_service import submit_run
 from finmeta.api.state import AppContext
 
@@ -150,7 +151,7 @@ def webhook_regenerate(request: Request, ctx: AppContext = Depends(get_ctx)) -> 
         raise HTTPException(status_code=500, detail="secrets store unavailable")
     token = _secrets_mod.token_urlsafe(32)
     ctx.secrets.set(_HASH_SECRET_NAME, _hash(token))
-    url = f"{str(request.base_url).rstrip('/')}/api/webhooks/jellyfin/{token}"
+    url = f"{str(request.base_url).rstrip('/')}{address_prefix(request)}/api/webhooks/jellyfin/{token}"
     return {"url": url}
 
 

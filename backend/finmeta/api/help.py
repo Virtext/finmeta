@@ -150,9 +150,18 @@ FEATURES: Dict[str, Dict[str, str]] = {
                 "another browser tab. Shows what is running now, what is queued behind it (one run "
                 "happens at a time), when each schedule next fires, and the error/warning count per "
                 "run so a failure is visible without opening anything. **Retry** runs a finished job "
-                "again with exactly the same scope. A running job cannot be cancelled -- it is a "
+                "again with exactly the same scope. **Undo** puts back the files a run "
+                "changed (and the collections and playlists it changed; blocked while `dry_run` is on). A running job cannot be cancelled -- it is a "
                 "background thread with no safe stopping point -- but a QUEUED one can be dropped "
                 "before it starts.",
+    },
+    "scan.score": {
+        "short": "Health score",
+        "long": "The share of scanned titles with nothing wrong, from 0 to 100. Each title counts once, by "
+                "its worst finding: an error takes away the whole title, a warning takes away half, and "
+                "info findings take away nothing. The number is compared with the last scan of the same "
+                "libraries and the same depth. **Fix this first** lists the checks that cost the most "
+                "points. A title with several problems shares its loss between them.",
     },
     "scan.artwork": {
         "short": "Artwork presence",
@@ -217,10 +226,8 @@ FEATURES: Dict[str, Dict[str, str]] = {
                     "long": "Global switches that apply to every library: dry-run mode, the Jellyfin "
                             "server, path mappings, language and sync mode."},
     "tab.local": {"short": "Local services",
-                  "long": "Services that run on or connect to your own infrastructure — today just "
-                          "Jellyfin (URL + API key). Each has a Test button that reports connectivity "
-                          "and, where possible, the server version. Sonarr/Radarr land in a later "
-                          "session."},
+                  "long": "Sonarr, Radarr and your own folder of images. Each has a Test button. The "
+                          "media server itself is under Servers."},
     "tab.external": {"short": "External services",
                      "long": "Third-party metadata/artwork providers. Each has an enable toggle, a key "
                              "field (masked, write-only), a Test button, a 'get a key' link and a "

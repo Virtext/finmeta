@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Optional, Tuple
+from typing import Optional, Tuple, Union
 
 import httpx
 from PIL import Image
@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from finmeta.config.models import Config
 from finmeta.engine.candidate_ref import RefNotAllowed
 from finmeta.engine.matching import match_item
+from finmeta.engine.nfo import LOCK_FIELDS, clean_field
 from finmeta.engine.paths import existing_artwork, movie_dir, show_dir
 from finmeta.engine.plan_builder import (
     SEASON_KIND_PREFIX, _artwork_langs, _resolve_item_library, jellyfin_seasons,
@@ -27,7 +28,7 @@ from finmeta.engine.resolution import collect_candidates
 from finmeta.jellyfin_client.types import Item
 
 from finmeta.api import proxy as proxy_mod
-from finmeta.api.deps import get_ctx
+from finmeta.api.deps import get_ctx, upstream_error
 from finmeta.api.state import AppContext
 
 logger = logging.getLogger(__name__)
@@ -142,6 +143,83 @@ def candidates(item_id: str, ctx: AppContext = Depends(get_ctx)) -> dict:
     return {"item_id": item_id, "tmdb_id": tmdb_id, "candidates": out, "locked_kinds": locked_kinds}
 
 
+class MatchFix(BaseModel):
+    tmdb_id: int
+
+
+def _server_item(ctx: AppContext, item_id: str) -> Item:
+    """The item with the ids the server itself has."""
+    jf = ctx.make_jellyfin()
+    jf.id_fixes = {}
+    try:
+        item = jf.get_item(item_id)
+    except Exception as exc:
+        raise upstream_error(ctx, exc, f"{ctx.config.server.type} error: ") from exc
+    finally:
+        jf.close()
+    if item.type not in ("Movie", "Series"):
+        raise HTTPException(status_code=422, detail="only movies and shows have a match to fix")
+    return item
+
+
+def _match_choice(details: dict) -> dict:
+    poster = details.get("poster_path")
+    return {"tmdb_id": details["id"], "title": details.get("title") or details.get("name") or "",
+            "year": (details.get("release_date") or details.get("first_air_date") or "")[:4],
+            "overview": details.get("overview") or "",
+            "poster": f"https://image.tmdb.org/t/p/original{poster}" if poster else None}
+
+
+@router.get("/items/{item_id}/match")
+def search_match(item_id: str, q: str = "", ctx: AppContext = Depends(get_ctx)) -> dict:
+    """TMDb titles to choose between when an item is matched to the wrong one.
+    ``q`` is a title, or a TMDb id (that title then comes first)."""
+    item = _server_item(ctx, item_id)
+    movie = item.type == "Movie"
+    query, lang = q.strip() or item.name, ctx.config.language
+    try:
+        with ctx.make_tmdb() as tmdb:
+            found = []
+            if q.strip().isdecimal():
+                try:
+                    found.append((tmdb.movie_details if movie else tmdb.tv_details)(int(q), language=lang))
+                except TmdbError:
+                    pass  # no title has that id; it may still be a title ("1917")
+            # No year: the server's year may be the wrong title's.
+            found += (tmdb.search_movies if movie else tmdb.search_tv)(query, year=None, language=lang)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=ctx.redact(f"TMDb error: {exc}")) from exc
+    results = list({r["id"]: _match_choice(r) for r in reversed(found[:20])}.values())[::-1]
+    server_id = item.tmdb_id() or ""
+    wrong, right = ctx.overrides.id_fixes().get(item_id, (None, None))
+    return {"query": query, "server_id": server_id,
+            "fixed_id": right if wrong == server_id else None, "results": results}
+
+
+@router.put("/items/{item_id}/match")
+def fix_match(item_id: str, body: MatchFix, ctx: AppContext = Depends(get_ctx)) -> dict:
+    """Use this TMDb title for the item. Kept by Finmeta; nothing is written to
+    the media server or the media folders until the item is applied."""
+    item = _server_item(ctx, item_id)
+    try:
+        with ctx.make_tmdb() as tmdb:
+            (tmdb.movie_details if item.type == "Movie" else tmdb.tv_details)(
+                body.tmdb_id, language=ctx.config.language)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=ctx.redact(f"TMDb error: {exc}")) from exc
+    ctx.overrides.set_id_fix(item_id, item.tmdb_id() or "", str(body.tmdb_id))
+    ctx.invalidate_plans()
+    return {"ok": True}
+
+
+@router.delete("/items/{item_id}/match")
+def forget_match(item_id: str, ctx: AppContext = Depends(get_ctx)) -> dict:
+    """Go back to the media server's own match."""
+    ctx.overrides.set_id_fix(item_id, "", None)
+    ctx.invalidate_plans()
+    return {"ok": True}
+
+
 @router.get("/items/{item_id}/seasons")
 def seasons(item_id: str, ctx: AppContext = Depends(get_ctx)) -> dict:
     """The seasons this series has in Jellyfin, for picking a poster per season.
@@ -219,7 +297,7 @@ def select_candidate(item_id: str, body: CandidateSelection,
     try:
         plan = ctx.get_plan(item_id=item_id)
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"plan recompute failed: {exc}") from exc
+        raise upstream_error(ctx, exc, "plan recompute failed: ") from exc
     item = next((ip for ip in plan.items if ip.item_id == item_id), None)
     return {
         "ok": True, "item_id": item_id, "kind": body.kind,
@@ -258,7 +336,11 @@ def unskip_kind(item_id: str, kind: str,
 
 # 2.4 metadata field locks. Finmeta-side only: the frozen value goes into
 # Finmeta's own NFO; Jellyfin's LockData/LockedFields are never touched.
-FIELD_LOCK_FIELDS = ("title", "originaltitle", "genres", "plot", "premiered", "mpaa")
+FIELD_LOCK_FIELDS = LOCK_FIELDS
+
+
+class OwnValue(BaseModel):
+    value: Union[str, list[str]]
 
 
 def _current_fields(item) -> dict:
@@ -274,7 +356,7 @@ def _field_lock_state(item_id: str, ctx: AppContext) -> dict:
     try:
         item = jf.get_item(item_id)
     except Exception as exc:  # noqa: BLE001 -- server unreachable, unknown id, ...
-        raise HTTPException(status_code=502, detail=ctx.redact(str(exc))) from None
+        raise upstream_error(ctx, exc) from None
     finally:
         jf.close()
     return {"item_id": item_id, "fields": list(FIELD_LOCK_FIELDS),
@@ -287,13 +369,20 @@ def get_field_locks(item_id: str, ctx: AppContext = Depends(get_ctx)) -> dict:
 
 
 @router.put("/items/{item_id}/field-locks/{field}")
-def lock_field(item_id: str, field: str, ctx: AppContext = Depends(get_ctx)) -> dict:
-    """Freeze the field at the value the server shows now; Finmeta's NFO keeps
-    writing that value instead of the source's until unlocked."""
+def lock_field(item_id: str, field: str, body: Optional[OwnValue] = None,
+               ctx: AppContext = Depends(get_ctx)) -> dict:
+    """Freeze the field at ``value``, or without one at what the server shows now;
+    Finmeta's NFO keeps writing that instead of the source's until unlocked."""
     if field not in FIELD_LOCK_FIELDS:
         raise HTTPException(status_code=404, detail=f"unknown field {field!r}")
+    own = None
+    if body is not None:
+        try:
+            own = clean_field(field, body.value)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     state = _field_lock_state(item_id, ctx)
-    value = state["current"][field]
+    value = own if own is not None else state["current"][field]
     if value is None:
         raise HTTPException(status_code=409, detail=f"{field} is empty on the server; nothing to keep")
     ctx.overrides.set_field_lock(item_id, field, value)

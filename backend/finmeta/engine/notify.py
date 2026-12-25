@@ -156,9 +156,16 @@ def message_for_run(cfg: Any, db_path: Path, run_id: str, *, webhook: bool = Fal
         if errors:
             body += f"\nLast error: {errors[-1]}"
         return Message(f"Finmeta: {action} failed", body, urgent=True)
+    written = int(run.get("files_written") or 0)
+    if status == "partial":
+        if not ev.run_failed:
+            return None
+        errors = [e["message"] for e in jobs.get_job_log(db_path, run_id) if e["level"] == "error"]
+        return Message(f"Finmeta: {action} finished with errors",
+                       f"The {action} run for {where} wrote {written} file(s), but not everything went well."
+                       + (f"\n{len(errors)} error(s), the last one: {errors[-1]}" if errors else ""))
     if status != "ok":
         return None
-    written = int(run.get("files_written") or 0)
     if action == "apply" and written:
         if webhook:
             if ev.webhook_items:

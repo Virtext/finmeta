@@ -23,6 +23,11 @@ def store(tmp_path, monkeypatch):
     return SecretsStore(tmp_path / "secrets.yml", secret_key=None)
 
 
+def _shows(profile, enabled=True):
+    return {"Shows": {"type": "tvshows", "enabled": enabled, "metadata": {}, "artwork": {},
+                      "overlay_profile": profile}}
+
+
 def _paths(cfg, store):
     return [w["path"] for w in config_warnings(cfg, store)]
 
@@ -47,8 +52,16 @@ def test_trending_needs_mdblist_and_empty_url_warns(store):
 
 
 def test_status_element_without_sonarr_warns(store):
-    cfg = _cfg(overlays={"profiles": {"tv": {"elements": ["status"]}}})
+    cfg = _cfg(overlays={"profiles": {"tv": {"elements": ["status"]}}}, libraries=_shows("tv"))
     assert "status_overlay" in _paths(cfg, store)
+
+
+@pytest.mark.parametrize("libraries", [{}, {"profile": None}, {"profile": "tv", "enabled": False}])
+def test_status_in_a_profile_no_managed_library_uses_is_quiet(store, libraries):
+    """A new server starts with ready-made profiles; one lying unused is no problem."""
+    libs = _shows(**libraries) if libraries else {}
+    cfg = _cfg(overlays={"profiles": {"tv": {"elements": ["status"]}, "other": {"elements": []}}}, libraries=libs)
+    assert "status_overlay" not in _paths(cfg, store)
 
 
 def test_sonarr_instance_without_key_warns_then_with_key_status_ok(store):
@@ -81,3 +94,28 @@ def test_path_mapping_to_a_missing_local_dir_warns(store, tmp_path):
     assert "path_mappings" in _paths(cfg, store)
     (tmp_path / "nope").mkdir()
     assert "path_mappings" not in _paths(cfg, store)
+
+
+def test_settings_that_do_nothing_warn_but_still_load(store):
+    tv = {"type": "tvshows", "enabled": True, "metadata": {"enabled": False},
+          "artwork": {"episode_thumbs": True}}
+    films = {"type": "movies", "enabled": True, "metadata": {"enabled": False}, "artwork": {}}
+    cfg = _cfg(libraries={"Shows": tv, "Films": films}, collections=[
+        {"type": "tmdb_collection", "name": "Saga", "library": "Films"}])
+    assert {"libraries.Shows.artwork.episode_thumbs", "collections"} <= set(_paths(cfg, store))
+
+
+def test_a_switch_that_does_nothing_says_how_to_turn_it_off(store):
+    cfg = _cfg(libraries={"My. Shows": {"type": "tvshows", "metadata": {"enabled": False},
+                                        "artwork": {"episode_thumbs": True}}})
+    rows = config_warnings(cfg, store)
+    off = [w["off"] for w in rows if "episode_thumbs" in w["path"]]
+    assert off == [["libraries", "My. Shows", "artwork", "episode_thumbs"]]
+    assert all("off" not in w for w in rows if "episode_thumbs" not in w["path"])
+
+
+def test_secrets_saved_with_another_key_are_named(tmp_path):
+    p = tmp_path / "secrets.yml"
+    SecretsStore(p, secret_key="right").set("tmdb_key", "SUPERSECRETVALUE123")
+    rows = [w for w in config_warnings(_cfg(), SecretsStore(p, secret_key="wrong")) if w["path"] == "secrets"]
+    assert len(rows) == 1 and "tmdb_key" in rows[0]["message"]

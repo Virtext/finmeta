@@ -159,6 +159,7 @@ def test_every_scan_check_group_has_feature_help():
     expected = [f"feature.scan.{g}" for g in CHECK_GROUPS]
     expected.append("feature.scan.path_unmapped")   # always-on check, no config switch
     expected.append("feature.page.health")
+    expected.append("feature.scan.score")          # the number at the top of the page
     missing = [k for k in expected if not (help_map.get(k, {}).get("long") or "").strip()]
     assert missing == [], f"scanner help missing: {missing}"
 

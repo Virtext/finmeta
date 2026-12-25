@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from finmeta.api.auth import (
     MIN_PASSWORD_LENGTH, SESSION_TTL, auth_enabled, client_key,
-    cookie_name, cookie_secure,
+    cookie_name, cookie_secure, password_problem,
 )
 from finmeta.api.deps import get_ctx
 from finmeta.api.state import AppContext
@@ -46,6 +46,8 @@ def setup(body: PasswordIn, ctx: AppContext = Depends(get_ctx)) -> dict:
                    "the server before running setup")
     if ctx.auth.has_password():
         raise HTTPException(status_code=409, detail="a password is already set")
+    if problem := password_problem(body.password):
+        raise HTTPException(status_code=400, detail=problem)
     ctx.auth.set_password(body.password)
     return {"ok": True, "has_password": True, "first_run": False}
 
@@ -110,10 +112,8 @@ def update_account(body: AccountIn, request: Request,
     new_username = body.new_username.strip() if body.new_username else None
     if new_username is not None and not new_username:
         raise HTTPException(status_code=400, detail="new username must not be empty")
-    if body.new_password is not None and len(body.new_password) < MIN_PASSWORD_LENGTH:
-        raise HTTPException(
-            status_code=400,
-            detail=f"new password must be at least {MIN_PASSWORD_LENGTH} characters")
+    if body.new_password is not None and (problem := password_problem(body.new_password)):
+        raise HTTPException(status_code=400, detail=problem)
     if new_username is not None:
         ctx.auth.set_username(new_username)
     if body.new_password is not None:

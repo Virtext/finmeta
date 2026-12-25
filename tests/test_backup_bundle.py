@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import zipfile
+from datetime import datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -107,6 +108,35 @@ def test_a_zip_without_a_manifest_is_refused():
         zf.writestr("config.yml", "dry_run: true\n")
     with pytest.raises(BundleError, match="no manifest"):
         Bundle(buf.getvalue())
+
+
+def _with(name, payload):
+    """A valid bundle with one member replaced."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(build_bundle(config_text="dry_run: false\n", overrides={}))) as src, \
+            zipfile.ZipFile(buf, "w") as dst:
+        for n in src.namelist():
+            dst.writestr(n, payload if n == name else src.read(n))
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("name, payload", [
+    ("manifest.json", b"{half"), ("manifest.json", b"[1]"), ("overrides.json", b"{half"),
+    ("overrides.json", b'{"overrides": 5}'), ("overrides.json", b'{"overrides": [{"item_id": ["a"]}]}'),
+    ("packs.json", b"\xff\xfe"), ("config.yml", b"- a list"),
+])
+def test_a_damaged_bundle_is_refused_before_anything_is_written(client, ctx, name, payload):
+    before = (ctx.config_dir / "config.yml").read_text()
+    for route in ("inspect", "restore?confirm=true"):
+        r = client.post(f"/api/backup/{route}", content=_with(name, payload),
+                        headers={"content-type": "application/zip"})
+        assert r.status_code == 422, (route, r.text)
+    assert (ctx.config_dir / "config.yml").read_text() == before
+
+
+def test_two_snapshots_in_one_minute_are_two_files():
+    t = datetime(2026, 1, 1, 12, 0, 1)
+    assert bundle_filename(now=t) != bundle_filename(now=t.replace(second=2))
 
 
 def test_unexpected_members_are_never_read():

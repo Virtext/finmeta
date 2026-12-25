@@ -53,7 +53,7 @@ media_apps:
 #     type: tvshows
 #     enabled: true
 #     metadata:   { enabled: true }
-#     artwork:    { poster: true, backdrop: true, logo: true, season_posters: true, episode_thumbs: false }
+#     artwork:    { poster: true, backdrop: true, logo: true, season_posters: true }
 #     theme_song: true
 #     overlay_profile: my-show-overlays
 libraries: {}

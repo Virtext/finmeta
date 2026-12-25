@@ -13,7 +13,7 @@ from finmeta.engine.plan import ItemPlan
 from finmeta.engine.plan_builder import _profile_overlay_names, warm_sonarr
 from finmeta.jellyfin_client.client import JellyfinError
 
-from finmeta.api.deps import get_ctx
+from finmeta.api.deps import get_ctx, upstream_error
 from finmeta.api.run_service import submit_run
 from finmeta.api.state import AppContext
 from finmeta.config.loading import ConfigError
@@ -166,17 +166,6 @@ def sync_libraries(ctx: AppContext = Depends(get_ctx)) -> dict:
     return {"added": sorted(new), "error": None}
 
 
-def _jellyfin_502_detail(exc: Exception) -> str:
-    """Map a plan-build exception to a user-friendly 502 detail.
-
-    A 401 from Jellyfin means the API key was rejected — say so explicitly
-    instead of dumping the raw upstream message."""
-    if isinstance(exc, JellyfinError) and exc.status_code == 401:
-        return ("Jellyfin rejected the API key (401) — check JELLYFIN_API_KEY "
-                "or Settings → Secrets")
-    return f"plan build failed: {exc}"
-
-
 # Library page sort options -> Jellyfin SortBy (Radarr/Sonarr-style sorting).
 _LIGHT_SORT = {"name": "SortName", "year": "ProductionYear", "added": "DateCreated",
                "rating": "CommunityRating", "released": "PremiereDate"}
@@ -186,7 +175,7 @@ _LIGHT_SORT = {"name": "SortName", "year": "ProductionYear", "added": "DateCreat
 def library_items_light(
     name: str, ctx: AppContext = Depends(get_ctx),
     limit: int = Query(default=100, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=10**9),
     search: Optional[str] = Query(default=None),
     sort: str = Query(default="name", pattern="^(name|year|added|rating|released)$"),
     order: str = Query(default="asc", pattern="^(asc|desc)$"),
@@ -223,7 +212,7 @@ def library_items_light(
             )
             page_items, total = page.items, page.total_record_count
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=_jellyfin_502_detail(exc)) from exc
+        raise upstream_error(ctx, exc, "plan build failed: ") from exc
     finally:
         jf.close()
     light = [
@@ -265,7 +254,7 @@ def item_plan(item_id: str, library: Optional[str] = None,
     try:
         plan = ctx.get_plan(library=library, item_id=item_id)
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=_jellyfin_502_detail(exc)) from exc
+        raise upstream_error(ctx, exc, "plan build failed: ") from exc
     item = next((ip for ip in plan.items if ip.item_id == item_id), None)
     if item is None:
         # unmatched or not in scope

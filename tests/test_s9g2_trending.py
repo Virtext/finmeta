@@ -22,7 +22,9 @@ from finmeta.config.models import (
 )
 from finmeta.engine.matching import MatchResult
 from finmeta.engine.plan import ItemPlan
-from finmeta.engine.plan_builder import _build_api_actions, _build_movie_plan, build_trending_data
+from finmeta.engine.plan_builder import (
+    _build_api_actions, _build_movie_plan, build_trending_data, trending_ranks,
+)
 from finmeta.jellyfin_client.mappings import PathMapper
 from finmeta.jellyfin_client.types import Item
 from finmeta.sources.mdblist_lists import MdblistListItem
@@ -54,23 +56,27 @@ def _trending_cfg(lists, mdblist_enabled=True) -> Config:
 class TestBuildTrendingData:
     def test_no_secrets_returns_empty(self):
         cfg = _trending_cfg([TrendingListConfig(url=LIST_URL, collection_name="Trending")])
-        ranks, fetched = build_trending_data(cfg, None)
+        fetched = build_trending_data(cfg, None)
+        ranks = trending_ranks(fetched, "movie")
         assert ranks == {} and fetched == []
 
     def test_no_lists_configured_returns_empty(self):
         cfg = _trending_cfg([])
-        ranks, fetched = build_trending_data(cfg, _FakeSecrets({"mdblist_key": "k"}))
+        fetched = build_trending_data(cfg, _FakeSecrets({"mdblist_key": "k"}))
+        ranks = trending_ranks(fetched, "movie")
         assert ranks == {} and fetched == []
 
     def test_mdblist_disabled_returns_empty(self):
         cfg = _trending_cfg([TrendingListConfig(url=LIST_URL, collection_name="Trending")],
                             mdblist_enabled=False)
-        ranks, fetched = build_trending_data(cfg, _FakeSecrets({"mdblist_key": "k"}))
+        fetched = build_trending_data(cfg, _FakeSecrets({"mdblist_key": "k"}))
+        ranks = trending_ranks(fetched, "movie")
         assert ranks == {} and fetched == []
 
     def test_no_saved_key_returns_empty(self):
         cfg = _trending_cfg([TrendingListConfig(url=LIST_URL, collection_name="Trending")])
-        ranks, fetched = build_trending_data(cfg, _FakeSecrets({}))
+        fetched = build_trending_data(cfg, _FakeSecrets({}))
+        ranks = trending_ranks(fetched, "movie")
         assert ranks == {} and fetched == []
 
     @patch("finmeta.sources.mdblist_lists.fetch_list_items")
@@ -81,7 +87,8 @@ class TestBuildTrendingData:
         ]
         cfg = _trending_cfg([TrendingListConfig(
             url=LIST_URL, collection_name="Trending", rank_overlay=True)])
-        ranks, fetched = build_trending_data(cfg, _FakeSecrets({"mdblist_key": "k"}))
+        fetched = build_trending_data(cfg, _FakeSecrets({"mdblist_key": "k"}))
+        ranks = trending_ranks(fetched, "movie")
         assert ranks == {10: 1, 20: 2}
         assert len(fetched) == 1
         lst, items = fetched[0]
@@ -95,7 +102,8 @@ class TestBuildTrendingData:
         ]
         cfg = _trending_cfg([TrendingListConfig(
             url=LIST_URL, collection_name="Trending", rank_overlay=False)])
-        ranks, fetched = build_trending_data(cfg, _FakeSecrets({"mdblist_key": "k"}))
+        fetched = build_trending_data(cfg, _FakeSecrets({"mdblist_key": "k"}))
+        ranks = trending_ranks(fetched, "movie")
         assert ranks == {}
         assert len(fetched) == 1
 
@@ -106,7 +114,8 @@ class TestBuildTrendingData:
         ]
         cfg = _trending_cfg([TrendingListConfig(
             url=LIST_URL, collection_name="Trending", rank_overlay=True)])
-        ranks, fetched = build_trending_data(cfg, _FakeSecrets({"mdblist_key": "k"}))
+        fetched = build_trending_data(cfg, _FakeSecrets({"mdblist_key": "k"}))
+        ranks = trending_ranks(fetched, "movie")
         assert ranks == {}
 
     @patch("finmeta.sources.mdblist_lists.fetch_list_items")
@@ -119,7 +128,8 @@ class TestBuildTrendingData:
             TrendingListConfig(url=LIST_URL, collection_name="L1", rank_overlay=True),
             TrendingListConfig(url=LIST_URL + "-2", collection_name="L2", rank_overlay=True),
         ])
-        ranks, fetched = build_trending_data(cfg, _FakeSecrets({"mdblist_key": "k"}))
+        fetched = build_trending_data(cfg, _FakeSecrets({"mdblist_key": "k"}))
+        ranks = trending_ranks(fetched, "movie")
         assert ranks == {10: 1}
 
     @patch("finmeta.sources.mdblist_lists.fetch_list_items")
@@ -136,7 +146,8 @@ class TestBuildTrendingData:
             TrendingListConfig(url="   ", collection_name="Blank2", rank_overlay=True),
             TrendingListConfig(url=LIST_URL, collection_name="Real", rank_overlay=True),
         ])
-        ranks, fetched = build_trending_data(cfg, _FakeSecrets({"mdblist_key": "k"}))
+        fetched = build_trending_data(cfg, _FakeSecrets({"mdblist_key": "k"}))
+        ranks = trending_ranks(fetched, "movie")
         assert ranks == {10: 1}
         assert len(fetched) == 1
         assert mock_fetch.call_count == 1
@@ -151,7 +162,8 @@ class TestBuildTrendingData:
             TrendingListConfig(url=LIST_URL, collection_name="L1", rank_overlay=True),
             TrendingListConfig(url=LIST_URL + "-2", collection_name="L2", rank_overlay=True),
         ])
-        ranks, fetched = build_trending_data(cfg, _FakeSecrets({"mdblist_key": "k"}))
+        fetched = build_trending_data(cfg, _FakeSecrets({"mdblist_key": "k"}))
+        ranks = trending_ranks(fetched, "movie")
         assert ranks == {10: 1}
         assert len(fetched) == 1
 
@@ -198,6 +210,38 @@ class TestTrendingCollections:
         actions = _build_api_actions(cfg, items, tmdb=MagicMock(), language="en",
                                      trending_fetched=None)
         assert actions == []
+
+    def test_a_movie_and_a_show_with_the_same_id_are_not_mixed(self):
+        lst = TrendingListConfig(url=LIST_URL, collection_name="Trending Now", rank_overlay=True)
+        fetched = [(lst, [MdblistListItem(rank=1, title="A", imdb_id=None, tmdb_id=10, media_type="show")])]
+        items = [_plan_item(10, "m1", "movie"), _plan_item(10, "s1", "tvshow")]
+        [action] = _build_api_actions(_trending_cfg([lst]), items, tmdb=MagicMock(), language="en",
+                                      trending_fetched=fetched)
+        assert action.add_ids == ["s1"]
+        assert trending_ranks(fetched, "movie") == {}
+        assert trending_ranks(fetched, "tvshow") == {10: 1}
+
+    def test_a_title_off_the_list_leaves_the_collection(self):
+        two = [TrendingListConfig(url=LIST_URL, collection_name="Now"),
+               TrendingListConfig(url=LIST_URL + "-2", collection_name="Now")]
+        cfg = _trending_cfg(two)
+        row = MdblistListItem(rank=1, title="A", imdb_id=None, tmdb_id=10, media_type="movie")
+        gone = MdblistListItem(rank=1, title="B", imdb_id=None, tmdb_id=77, media_type="movie")
+
+        def run(fetched, managed=("Now",), **kw):
+            return [(a.action, a.add_ids) for a in _build_api_actions(
+                kw.pop("cfg", cfg), [_plan_item(10, "m1")], tmdb=MagicMock(), language="en",
+                trending_fetched=fetched, managed_names=set(managed), **kw)]
+        assert run([(two[0], [row]), (two[1], [gone])]) == [("sync", ["m1"])]
+        assert run([(two[0], [gone]), (two[1], [gone])]) == [("sync", [])]
+        # Nothing is removed when a list was not read, came back empty, titles
+        # are missing, only one library is planned, or sync_mode is "append".
+        assert run([(two[0], [row])]) == [("create", ["m1"])]
+        assert run([(two[0], [row]), (two[1], [])]) == [("create", ["m1"])]
+        both = [(two[0], [row]), (two[1], [gone])]
+        assert run(both, items_complete=False) == [("create", ["m1"])]
+        assert run(both, library_name="Movies") == [("create", ["m1"])]
+        assert run(both, cfg=cfg.model_copy(update={"sync_mode": "append"})) == [("create", ["m1"])]
 
 
 # ---------------------------------------------------------------------------

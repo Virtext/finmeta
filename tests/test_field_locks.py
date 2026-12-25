@@ -139,3 +139,21 @@ def test_lock_never_touches_the_server(client, monkeypatch):
     jf.unlock_item = jf.refresh_item = lambda *a, **k: pytest.fail("server write")
     monkeypatch.setattr(client.ctx, "make_jellyfin", lambda cfg=None: jf)
     assert client.put("/api/items/m1/field-locks/plot").status_code == 200
+
+
+def test_lock_with_a_value_of_your_own(client, monkeypatch):
+    """The user (or the assistant's proposal the user accepted) corrects a field."""
+    monkeypatch.setattr(client.ctx, "make_jellyfin", lambda cfg=None: FakeJf(official_rating="G"))
+    put = lambda field, value: client.put(f"/api/items/m1/field-locks/{field}", json={"value": value})  # noqa: E731
+    assert put("mpaa", " PG-13 ").json()["locked"] == {"mpaa": "PG-13"}
+    assert put("genres", ["Drama", " Drama ", "Mystery"]).json()["locked"]["genres"] == ["Drama", "Mystery"]
+    assert put("plot", "Was empty.").status_code == 200   # an empty field can be filled in
+
+
+@pytest.mark.parametrize("field,value", [
+    ("mpaa", ""), ("mpaa", ["G"]), ("genres", "Drama"), ("genres", []), ("genres", ["", "x"]),
+    ("premiered", "1968"), ("premiered", "1968-13-01"), ("title", "a\x00b"), ("title", "x" * 5001)])
+def test_a_value_the_nfo_cannot_hold_is_refused(client, monkeypatch, field, value):
+    monkeypatch.setattr(client.ctx, "make_jellyfin", lambda cfg=None: FakeJf())
+    assert client.put(f"/api/items/m1/field-locks/{field}", json={"value": value}).status_code == 422
+    assert client.ctx.overrides.field_locks("m1") == {}

@@ -105,7 +105,9 @@ class _SharedConnection:
 #: chiefly the test suite, which gives nearly every test its own tmp_path
 #: database -- doesn't accumulate an unbounded number of open file
 #: descriptors. LRU: the least-recently-used connection is closed first.
-_MAX_CACHED_CONNECTIONS = 16
+#: shortcut: each media server has three files, so with more than 20 servers a
+#: connection could be closed while in use. Raise it then.
+_MAX_CACHED_CONNECTIONS = 64
 
 _cache: "OrderedDict[str, _SharedConnection]" = OrderedDict()
 _lock = threading.Lock()

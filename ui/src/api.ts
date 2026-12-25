@@ -7,6 +7,10 @@ import type {
 
 // Same-origin API (FastAPI serves both /api/* and the built UI at /).
 
+/** The part of the address that picks the media server: '' for the first one,
+ *  '/s/<id>' for the others (backend api/servers.py). Every /api address needs it. */
+export const BASE = window.location.pathname.match(/^\/s\/[^/]+/)?.[0] ?? '';
+
 export class ApiError extends Error {
   status: number;
   path: string;
@@ -29,7 +33,7 @@ export function onUnauthorized(handler: (() => void) | null): void {
 }
 
 async function j<T>(path: string, init?: RequestInit): Promise<T> {
-  const r = await fetch(path, init);
+  const r = await fetch(BASE + path, init);
   if (!r.ok) {
     let detail = r.statusText;
     try {
@@ -108,8 +112,12 @@ export interface FieldLocksResp {
   current?: Record<string, FieldValue>; locked: Record<string, FieldValue>;
 }
 export const getFieldLocks = (id: string) => j<FieldLocksResp>(`/api/items/${enc(id)}/field-locks`);
-export const lockField = (id: string, field: string) =>
-  j<FieldLocksResp>(`/api/items/${enc(id)}/field-locks/${enc(field)}`, { method: 'PUT' });
+/** Without a value: keep what the server shows now. */
+export const lockField = (id: string, field: string, value?: FieldValue) =>
+  j<FieldLocksResp>(`/api/items/${enc(id)}/field-locks/${enc(field)}`, {
+    method: 'PUT',
+    ...(value === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value }) }),
+  });
 export const unlockField = (id: string, field: string) =>
   j<FieldLocksResp>(`/api/items/${enc(id)}/field-locks/${enc(field)}`, { method: 'DELETE' });
 
@@ -207,7 +215,7 @@ export const getActivity = (opts?: {
 const ZIP = { 'Content-Type': 'application/zip' };
 
 export const backupExportUrl = (includeScan: boolean) =>
-  `/api/backup/export${includeScan ? '?include_scan=true' : ''}`;
+  `${BASE}/api/backup/export${includeScan ? '?include_scan=true' : ''}`;
 
 export const getBundles = () => j<BundlesResp>('/api/backup/bundles');
 
@@ -241,6 +249,9 @@ export const restoreStoredBundle = (name: string, mode: string) =>
 export const retryRun = (runId: string) =>
   j<RunResp & { action: string; scope: string | null }>(
     `/api/activity/${enc(runId)}/retry`, { method: 'POST' });
+
+export const undoRun = (runId: string) =>
+  j<RunResp>(`/api/activity/${enc(runId)}/undo`, { method: 'POST' });
 
 export const dropQueuedItem = (itemId: string) =>
   j<{ dropped: string }>(`/api/activity/queued/items/${enc(itemId)}`,
@@ -374,7 +385,7 @@ export function proxyUrl(kind: string, ref: string): string {
   const raw = `${kind}|${ref}`;
   const b64 = btoa(raw);
   const b64url = b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  return `/api/proxy/${b64url}`;
+  return `${BASE}/api/proxy/${b64url}`;
 }
 
 // The rendered-overlay bytes for a poster FileWrite's content_sha256 (see
@@ -384,7 +395,7 @@ export function proxyUrl(kind: string, ref: string): string {
 // route alone always showed the un-overlaid candidate, never what Apply
 // actually writes.
 export function overlayProxyUrl(digest: string): string {
-  return `/api/proxy/overlay/${digest}`;
+  return `${BASE}/api/proxy/overlay/${digest}`;
 }
 
 // One of an item's OWN current Jellyfin images (poster/backdrop/logo/
@@ -409,7 +420,7 @@ export function itemImageUrl(
   // Without it, two different images at the same item+kind share one URL
   // forever (see routes_core.py's item_image docstring, 2026-11-15).
   const t = tag ? `&tag=${enc(tag)}` : '';
-  return `/api/items/${enc(itemId)}/image?kind=${kind}${w}${t}`;
+  return `${BASE}/api/items/${enc(itemId)}/image?kind=${kind}${w}${t}`;
 }
 
 export function findFile(files: { kind: string; source_ref: string }[], kind: string) {
@@ -584,7 +595,7 @@ export const installLogoPack = (name: string) =>
   j<InstallLogoPackResp>(`/api/assets/logo-packs/${enc(name)}/install`, { method: 'POST' });
 
 export const getConfig = () =>
-  j<{ yaml: string; parsed: any; gen: number; warnings?: { path: string; message: string }[];
+  j<{ yaml: string; parsed: any; gen: number; warnings?: { path: string; message: string; off?: string[] }[];
        server_capabilities?: string[] }>('/api/config');
 
 // S9d1: K9 default format rules from the backend (single source of truth --
@@ -592,6 +603,10 @@ export const getConfig = () =>
 export interface FormatRuleEntry { key: string; match: string; label: string; image: string; priority: number; enabled: boolean }
 export const getDefaultFormatRules = () =>
   j<{ rules: Record<string, FormatRuleEntry[]> }>('/api/format-rules/defaults');
+
+export const getPreviousConfig = () => j<{ parsed: any }>('/api/config/previous');
+
+export const undoConfig = () => j('/api/config/undo', { method: 'POST' });
 
 export const putConfig = (yaml: string) =>
   j('/api/config', {
@@ -649,7 +664,7 @@ export function previewOverlay(style: Record<string, unknown>, itemIds: string[]
   // forever with no error. 25s is generous but bounded.
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 25000);
-  return fetch('/api/overlays/preview', {
+  return fetch(`${BASE}/api/overlays/preview`, {
     method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({style, item_ids:itemIds, sample_data:sampleData, ...(profile ? { profile } : {})}),
     signal: controller.signal,
@@ -679,7 +694,7 @@ export const checkProfileYaml = (name: string, yamlText: string) =>
   });
 
 export function saveOverlay(name: string, style: Record<string, unknown>): Promise<{ok:boolean,name:string,gen:number}> {
-  return fetch(`/api/overlays/${encodeURIComponent(name)}`, {
+  return fetch(`${BASE}/api/overlays/${encodeURIComponent(name)}`, {
     method:'PUT', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({name, style}),
   }).then(async (r)=>{ if(!r.ok){const b= await r.json().catch(()=>null); const d=b&&b.detail?String(b.detail):`HTTP ${r.status}`;throw new Error(d);} return r.json();});
@@ -758,6 +773,74 @@ export const setJfCollectionPoster = (id: string, file: File) =>
     { method: 'PUT', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file });
 export const setJfCollectionManaged = (id: string, managed: boolean) =>
   j<{ ok: boolean }>(`/api/collections/${enc(id)}/managed`, jsonBody('PUT', { managed }));
+
+// ---- fix a wrong match, and before/after of a plan ----
+export interface MatchSearch {
+  query: string; server_id: string; fixed_id: string | null;
+  results: { tmdb_id: number; title: string; year: string; overview: string; poster: string | null }[];
+}
+export const searchMatch = (id: string, q: string) =>
+  j<MatchSearch>(`/api/items/${enc(id)}/match?q=${enc(q)}`);
+export const fixMatch = (id: string, tmdbId: number) =>
+  j<{ ok: boolean }>(`/api/items/${enc(id)}/match`, jsonBody('PUT', { tmdb_id: tmdbId }));
+export const forgetMatch = (id: string) =>
+  j<{ ok: boolean }>(`/api/items/${enc(id)}/match`, { method: 'DELETE' });
+export interface PlanPosters {
+  total: number;
+  posters: { item_id: string; name: string; library: string | null; sha256: string; source_ref: string }[];
+}
+export const getPlanPosters = (runId: string, limit: number) =>
+  j<PlanPosters>(`/api/runs/${enc(runId)}/posters?limit=${limit}`);
+
+// ---- playlists and film series (routes_collections.py, lists_router) ----
+/** 3.0: `proposal` is null for a plain answer. Nothing is saved or started by asking. */
+export interface AssistantAnswer {
+  reply: string;
+  action: 'collection' | 'playlist' | 'plan' | 'scan' | 'fix_matches' | 'title' | 'answer';
+  proposal: {
+    name?: string; library?: string | null; filter?: Record<string, unknown>; limit?: number; sort?: string;
+    // action "title": corrections for one title
+    item_id?: string; current?: Record<string, FieldValue>; fields?: Record<string, FieldValue>;
+    match?: MatchSearch['results'][number] | null; why?: string; not_written?: string | null;
+  } | null;
+}
+export interface AssistantMessage { role: 'user' | 'assistant'; text: string }
+export const askAssistant = (text: string, history: AssistantMessage[] = []) =>
+  j<AssistantAnswer>('/api/assistant', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, history }),
+  });
+export interface ReviewDecision {
+  item_id: string; item_name: string; finding_ids: number[]; do: 'match' | 'fix' | 'ignore' | 'advice';
+  why: string; sure: boolean; match: MatchSearch['results'][number] | null;
+}
+/** What the assistant would do with the findings about one title. Changes nothing. */
+export const reviewFindings = (scanId: string, findingIds: number[]) =>
+  j<{ decisions: ReviewDecision[] }>(`/api/assistant/review/${enc(scanId)}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ finding_ids: findingIds }),
+  });
+export const getAssistantModels = () => j<{ models: string[] }>('/api/assistant/models');
+
+export interface ServerRow {
+  id: string; path: string | null; name: string; type: string | null; url: string | null; error: string | null;
+  dry_run: boolean | null; libraries: number; active: boolean; score: number | null;
+}
+export const getServers = () => j<{ current: string; servers: ServerRow[] }>('/api/servers');
+export const addServer = (body: { name: string; type: string; url: string; api_key: string; silo_api_url: string | null }) =>
+  j<{ id: string; path: string }>('/api/servers', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+export const renameServer = (id: string, name: string) =>
+  j(`/api/servers/${enc(id)}`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
+  });
+export const removeServer = (id: string) =>
+  j<{ moved_to: string }>(`/api/servers/${enc(id)}`, { method: 'DELETE' });
+
+export const getPlaylistUsers = () => j<{ users: string[] }>('/api/playlists/users');
+export interface Franchise { id: number; name: string; owned: number[]; }
+export interface FranchiseFilm { id: number; title: string; release_date: string; released: boolean; }
+export const getFranchises = () => j<{ franchises: Franchise[]; unknown: number }>('/api/franchises');
+export const getFranchiseFilms = (id: number) => j<{ films: FranchiseFilm[] }>(`/api/franchises/${id}`);
 
 export interface Alert {
   id: number; kind: string; title: string; detail: string; link: string | null;

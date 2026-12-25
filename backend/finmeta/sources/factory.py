@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Dict, Optional
 
 from finmeta.config.models import Config
 from finmeta.config.loading import ConfigError
 from finmeta.config.secretspec import resolve_secret
 from finmeta.sources.fanart import FanartSource
+from finmeta.sources.imdb_datasets import ImdbRatings
 from finmeta.sources.local import LocalAssetSource
 from finmeta.sources.mdblist import MdblistClient
 from finmeta.sources.omdb import OMDbClient
@@ -49,6 +51,8 @@ def build_sources(cfg: Config, env: Optional[Dict[str, str]] = None,
         mdblist_key = resolve_secret(cfg, secrets, "mdblist_key", env=env)
         if mdblist_key:
             sources["mdblist"] = MdblistClient(api_key=mdblist_key, cache_path=cache_path)
+    if cfg.sources.imdb_datasets.enabled:
+        sources["imdb_datasets"] = ImdbRatings(str(Path(cache_path).parent / "cache" / "imdb"))
     return sources
 
 

@@ -8,8 +8,10 @@ Only fields listed in the library\'s ``metadata.fields`` are written;
 from __future__ import annotations
 
 import hashlib
+import re
+from datetime import date
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 from xml.etree import ElementTree as ET
 
 # Default metadata field sets used when a library does not pin
@@ -37,11 +39,15 @@ _ROOT = {
 }
 
 
+#: Characters XML does not allow. One of them in a plot makes the server drop the whole file.
+_NOT_XML = re.compile(r"[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
 def _text(value: Any) -> Optional[str]:
     """Convert a value to a stripped string, or None if empty."""
     if value is None:
         return None
-    s = str(value).strip()
+    s = _NOT_XML.sub("", str(value)).strip()
     return s if s else None
 
 
@@ -134,16 +140,13 @@ def nfo_owned_elsewhere(path: Path) -> bool:
 
 # Operator choice 2026-11-28: US, then GB, then any other country (alphabetical).
 # Most titles missing a rating in Jellyfin have none for US on TMDb.
-# shortcut: fixed order, make it configurable if users ask for a local rating first.
+# The user's own countries (Config.age_rating_countries) come before these.
 _CERT_ORDER = ("US", "GB")
 
 
-def _certification(data: Dict[str, Any]) -> Optional[str]:
-    """Age rating from TMDb details fetched with ``append_to_response``:
-    ``release_dates`` (movies, one entry per release) or ``content_ratings`` (TV).
-
-    A non-US rating carries its country prefix ("GB-15"), the form Jellyfin's
-    own TMDb provider writes, so "15" is not read as a US rating."""
+def certifications(data: Dict[str, Any]) -> Dict[str, str]:
+    """Age rating per country from TMDb details fetched with ``append_to_response``:
+    ``release_dates`` (movies, one entry per release) or ``content_ratings`` (TV)."""
     by_country: Dict[str, str] = {}
     for c in (data.get("release_dates") or {}).get("results") or []:
         cert = next((s for r in c.get("release_dates") or []
@@ -154,11 +157,39 @@ def _certification(data: Dict[str, Any]) -> Optional[str]:
         if (cert := (c.get("rating") or "").strip()):
             by_country.setdefault(c.get("iso_3166_1") or "", cert)
     by_country.pop("", None)
-    for country in [*_CERT_ORDER, *sorted(by_country)]:
+    return by_country
+
+
+def _certification(data: Dict[str, Any], countries: Sequence[str] = ()) -> Optional[str]:
+    """The age rating to write. A non-US rating carries its country prefix ("GB-15"), the
+    form Jellyfin's own TMDb provider writes, so "15" is not read as a US rating."""
+    by_country = certifications(data)
+    for country in [*countries, *_CERT_ORDER, *sorted(by_country)]:
         if country in by_country:
             cert = by_country[country]
             return cert if country == "US" else f"{country}-{cert}"
     return None
+
+
+# The fields a user can lock (2.4) or give a value of their own (3.0).
+LOCK_FIELDS = ("title", "originaltitle", "genres", "plot", "premiered", "mpaa")
+
+
+def clean_field(field: str, value: Any) -> Any:
+    """A user's own value for one of ``LOCK_FIELDS``, tidied. ValueError when the NFO cannot hold it."""
+    if field not in LOCK_FIELDS:
+        raise ValueError(f"{field} cannot be corrected, only {', '.join(LOCK_FIELDS)}")
+    many = field == "genres"
+    if not isinstance(value, list if many else str):
+        raise ValueError(f"{field} must be {'a list of names' if many else 'text'}")
+    texts = [str(v).strip() for v in (value if many else [value])]
+    if not texts or not all(0 < len(t) <= 5000 and all(c.isprintable() or c in "\n\t" for c in t) for t in texts):
+        raise ValueError(f"{field} is empty, too long, or has characters an NFO cannot hold")
+    if field == "premiered":
+        date.fromisoformat(texts[0])
+        if len(texts[0]) != 10:
+            raise ValueError("premiered must be a date like 1999-12-31")
+    return list(dict.fromkeys(texts)) if many else texts[0]
 
 
 def _apply_locked(root: ET.Element, field: str, locked: Dict[str, Any]) -> bool:
@@ -182,7 +213,7 @@ def _apply_locked(root: ET.Element, field: str, locked: Dict[str, Any]) -> bool:
 
 
 def movie_nfo(data: Dict[str, Any], tmdb_id: int, fields: Optional[List[str]] = None,
-              locked: Optional[Dict[str, Any]] = None) -> bytes:
+              locked: Optional[Dict[str, Any]] = None, countries: Sequence[str] = ()) -> bytes:
     """Generate a movie NFO from TMDb movie details.
 
     ``data`` is the TMDb ``/movie/{id}`` response dict.
@@ -218,7 +249,7 @@ def movie_nfo(data: Dict[str, Any], tmdb_id: int, fields: Optional[List[str]] = 
         elif field == "runtime":
             _add_element(root, "runtime", data.get("runtime"))
         elif field == "mpaa":
-            _add_element(root, "mpaa", _certification(data))
+            _add_element(root, "mpaa", _certification(data, countries))
         elif field == "genres":
             _add_repeated(root, "genre", [g["name"] for g in data.get("genres", [])])
         elif field == "studios":
@@ -230,7 +261,7 @@ def movie_nfo(data: Dict[str, Any], tmdb_id: int, fields: Optional[List[str]] = 
 
 
 def tvshow_nfo(data: Dict[str, Any], tmdb_id: int, fields: Optional[List[str]] = None,
-               locked: Optional[Dict[str, Any]] = None) -> bytes:
+               locked: Optional[Dict[str, Any]] = None, countries: Sequence[str] = ()) -> bytes:
     """Generate a tvshow NFO from TMDb TV details.
 
     No ``<lockdata>`` (unlike movies): Jellyfin passes a locked series' lock
@@ -265,7 +296,7 @@ def tvshow_nfo(data: Dict[str, Any], tmdb_id: int, fields: Optional[List[str]] =
         elif field == "status":
             _add_element(root, "status", data.get("status"))
         elif field == "mpaa":
-            _add_element(root, "mpaa", _certification(data))
+            _add_element(root, "mpaa", _certification(data, countries))
         elif field == "genres":
             _add_repeated(root, "genre", [g["name"] for g in data.get("genres", [])])
         elif field == "studios":
@@ -276,59 +307,13 @@ def tvshow_nfo(data: Dict[str, Any], tmdb_id: int, fields: Optional[List[str]] =
     return _serialize(root)
 
 
-def season_nfo(data: Dict[str, Any], tmdb_id: int, series_name: str,
-               fields: Optional[List[str]] = None) -> bytes:
-    """Generate a season NFO from TMDb season details."""
-    root = ET.Element("season")
-    ET.SubElement(root, "tvshow").text = series_name
-    _add_uniqueid(root, "season", tmdb_id)
-    _add_lockdata(root)
-
-    if fields is None:
-        fields = ["season", "plot"]
-
-    for field in fields:
-        if field == "season":
-            _add_element(root, "season", data.get("season_number"))
-        elif field in ("plot", "overview"):
-            _add_element(root, "plot", data.get("overview"))
-
-    return _serialize(root)
-
-
-def episode_nfo(data: Dict[str, Any], tmdb_id: Optional[int],
-                fields: Optional[List[str]] = None) -> bytes:
-    """Generate an episode NFO from TMDb episode details."""
-    root = ET.Element("episodedetails")
-    if tmdb_id is not None:
-        _add_uniqueid(root, "episode", tmdb_id)
-    _add_lockdata(root)
-
-    if fields is None:
-        fields = ["title", "plot", "aired", "season", "episode"]
-
-    for field in fields:
-        if field == "title":
-            _add_element(root, "title", data.get("name"))
-        elif field in ("plot", "overview"):
-            _add_element(root, "plot", data.get("overview"))
-        elif field == "aired":
-            _add_element(root, "aired", data.get("air_date"))
-        elif field == "season":
-            _add_element(root, "season", data.get("season_number"))
-        elif field == "episode":
-            _add_element(root, "episode", data.get("episode_number"))
-
-    return _serialize(root)
-
-
 def nfo_sha256(content: bytes) -> str:
     """Return the SHA-256 hex digest of NFO content bytes."""
     return hashlib.sha256(content).hexdigest()
 
 
 __all__ = [
-    "movie_nfo", "tvshow_nfo", "season_nfo", "episode_nfo", "nfo_sha256",
+    "movie_nfo", "tvshow_nfo", "nfo_sha256",
     "is_finmeta_nfo", "nfo_owned_elsewhere",
     "DEFAULT_MOVIE_FIELDS", "DEFAULT_TV_FIELDS",
 ]

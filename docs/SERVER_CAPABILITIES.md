@@ -178,4 +178,5 @@ planted first so the run must overwrite one file:
 | Emby (8098) | 42 created + 1 updated | 0 written | 42 deleted, 1 restored byte for byte | equal to before |
 | Silo (8099/8100) | 42 created + 1 updated | 0 written | 42 deleted, 1 restored byte for byte | equal to before |
 
-Undo restores files only: collections and playlists a run created stay on the server.
+Since 2.7, Undo on the Activity page also puts back the collections and playlists a run changed
+(checked against the test Jellyfin 2026-12-24, not Emby). `finmeta undo` on the command line restores files only.

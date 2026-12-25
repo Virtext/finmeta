@@ -19,7 +19,7 @@ FileKind = Literal[
 FileStatus = Literal["create", "update", "unchanged"]
 
 # How an item was matched to TMDb.
-MatchMethod = Literal["provider_id", "title_year"]
+MatchMethod = Literal["provider_id", "title_year", "manual"]
 
 
 class FileWrite(BaseModel):
@@ -47,6 +47,7 @@ class ApiAction(BaseModel):
     kind: Literal["collection", "playlist"]
     name: str
     target_id: Optional[str] = None
+    user: Optional[str] = None  # playlists: the owner's name on the media server
     add_ids: List[str] = Field(default_factory=list)
     remove_ids: List[str] = Field(default_factory=list)
     # Collection poster when the collection has none yet (TMDb URL; None =

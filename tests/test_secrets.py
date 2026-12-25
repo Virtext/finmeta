@@ -94,3 +94,51 @@ def test_secret_specs_and_status(store, monkeypatch):
     monkeypatch.setenv(specs["fanart_key"].env_var, "env-7777")
     st = secret_status(store, specs["fanart_key"])
     assert st["source"] == "env" and st["hint"] == "••••7777"
+
+
+# ---- audit 2026-12-25 ----
+@pytest.mark.parametrize("secret, text", [
+    ("Sommer2026!", "login Sommer2026! failed"),
+    ("AbCdEfGh12-", "key=AbCdEfGh12-"),
+    ('pa"ss\\word1', '{"error": "bad pa\\"ss\\\\word1"}'),
+    ("a/b+c=", "GET /x?apikey=a%2Fb%2Bc%3D&y=1"),
+])
+def test_redact_secret_with_special_characters(secret, text):
+    out = Redactor([secret]).redact(text)
+    assert "__FINMETA_SECRET__" in out
+    assert secret not in out and "word1" not in out and "a%2Fb" not in out
+
+
+@pytest.mark.parametrize("wrong", ["another-key", None])
+def test_changed_secret_key_loses_nothing(tmp_path, wrong):
+    p = tmp_path / "s.yml"
+    first = SecretsStore(p, secret_key="right")
+    first.set("tmdb_key", "real-1")
+    first.set("omdb_key", "real-2")
+
+    other = SecretsStore(p, secret_key=wrong)
+    assert other.get("tmdb_key") is None            # never the ciphertext as a key
+    assert other.locked() == ["omdb_key", "tmdb_key"]
+    other.set("omdb_key", "typed-again")            # saving keeps what it can not read
+    assert other.locked() == ["tmdb_key"]
+
+    back = SecretsStore(p, secret_key="right")
+    assert back.get("tmdb_key") == "real-1"
+
+
+def test_locked_secret_can_be_removed(tmp_path):
+    p = tmp_path / "s.yml"
+    SecretsStore(p, secret_key="right").set("k", "v")
+    other = SecretsStore(p)
+    assert other.delete("k") is True
+    assert SecretsStore(p, secret_key="right").names() == []
+
+
+def test_container_log_shows_no_secret(tmp_path):
+    import logging
+    from types import SimpleNamespace
+    from finmeta.api.server import _RedactingFormatter
+    fmt = _RedactingFormatter("%(message)s")
+    fmt.servers = SimpleNamespace(contexts={"main": SimpleNamespace(redact=Redactor(["k-12345!"]).redact)})
+    rec = logging.LogRecord("finmeta.x", logging.WARNING, "f", 1, "GET ?key=%s", ("k-12345!",), None)
+    assert fmt.format(rec) == "GET ?key=__FINMETA_SECRET__"

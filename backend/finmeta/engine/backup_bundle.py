@@ -26,6 +26,7 @@ import json
 import logging
 import re
 import zipfile
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -67,8 +68,8 @@ def _utcnow() -> str:
 
 
 def bundle_filename(label: str = "", now: Optional[datetime] = None) -> str:
-    """``finmeta-backup-<label>-<YYYYMMDD-HHMM>.zip`` (label optional)."""
-    stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%d-%H%M")
+    """``finmeta-backup-<label>-<YYYYMMDD-HHMMSS>.zip`` (label optional)."""
+    stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%d-%H%M%S")
     safe = re.sub(r"[^A-Za-z0-9._-]+", "-", label).strip("-")
     middle = f"{safe}-{stamp}" if safe else stamp
     return f"finmeta-backup-{middle}.zip"
@@ -136,7 +137,7 @@ class Bundle:
             self._zip = zipfile.ZipFile(io.BytesIO(data))
         except zipfile.BadZipFile as exc:
             raise BundleError(f"not a readable zip file: {exc}") from exc
-        self.manifest: Dict[str, Any] = json.loads(self._read(MANIFEST_NAME) or "{}")
+        self.manifest: Dict[str, Any] = self.json_member(MANIFEST_NAME)
         version = self.manifest.get("bundle_version")
         if version != BUNDLE_VERSION:
             raise BundleError(
@@ -157,8 +158,11 @@ class Bundle:
             raise BundleError(
                 f"{name} is {info.file_size} bytes, over the "
                 f"{MAX_MEMBER_BYTES}-byte limit")
-        with self._zip.open(info) as fh:
-            return fh.read(MAX_MEMBER_BYTES + 1).decode("utf-8")
+        try:
+            with self._zip.open(info) as fh:
+                return fh.read(MAX_MEMBER_BYTES + 1).decode("utf-8")
+        except (zipfile.BadZipFile, zlib.error, ValueError, RuntimeError) as exc:  # damaged or encrypted
+            raise BundleError(f"{name} cannot be read: {exc}") from exc
 
     @property
     def config_text(self) -> Optional[str]:
@@ -176,7 +180,12 @@ class Bundle:
 
     @property
     def overrides(self) -> Dict[str, Any]:
-        return self.json_member(OVERRIDES_NAME)
+        data = self.json_member(OVERRIDES_NAME)
+        for table, rows in data.items():
+            if not isinstance(rows, list) or any(
+                    isinstance(v, (dict, list)) for r in rows if isinstance(r, dict) for v in r.values()):
+                raise BundleError(f"{OVERRIDES_NAME} is damaged at {table!r}")
+        return data
 
     @property
     def packs(self) -> Dict[str, Any]:

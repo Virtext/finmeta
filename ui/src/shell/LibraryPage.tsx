@@ -7,6 +7,7 @@ import {
   TERMINAL_STATUSES,
 } from '../api';
 import type { BulkRunResultEntry } from '../api';
+import FixMatch from '../components/FixMatch';
 import PreviewPane from '../components/PreviewPane';
 import type { ItemLightView, JobResp, LibraryView, PlanResp } from '../types';
 import { navigate } from './router';
@@ -194,7 +195,7 @@ function PosterGrid({ library, selectedId, narrow, selection, onOpen }: GridProp
           )}
           <input
             className="fm-input"
-            placeholder={`Search ${library}…`}
+            placeholder={`Search ${library}…`} aria-label={`Search ${library}`}
             style={{ maxWidth: 280 }}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -407,7 +408,14 @@ function ItemDetail({ library, itemId, initial, dryRun }: {
       .catch((e: any) => { setApplyError(e?.message ?? 'Could not start apply.'); setApplyRunning(false); });
   }, [itemId, library, refreshPlan]);
 
-  if (error) return <ErrorState title="Could not load this item" description={error} action={<Button onClick={refreshPlan}>Retry</Button>} />;
+  if (error) {
+    return (
+      <div>
+        <ErrorState title="Could not load this item" description={error} action={<Button onClick={refreshPlan}>Retry</Button>} />
+        {error.includes('unmatched') && <FixMatch itemId={itemId} startOpen onChanged={refreshPlan} />}
+      </div>
+    );
+  }
 
   return (
     <PreviewPane

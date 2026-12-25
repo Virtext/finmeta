@@ -154,3 +154,17 @@ def test_live_omdb():
         r = client.get_ratings("tt0111161")  # The Shawshank Redemption
     assert r["imdb"] is not None
     assert r["imdb"] > 9.0
+
+
+@respx.mock
+def test_an_unknown_title_is_asked_once_a_failure_again(cache_path):
+    route = respx.get("https://www.omdbapi.com/")
+    none = {"imdb": None, "rt_critic": None, "metacritic": None}
+    with OMDbClient(api_key="k", cache_path=cache_path, min_interval=0) as c:
+        route.mock(return_value=httpx.Response(502, text="<html>"))
+        assert c.get_ratings("tt1") == none
+        route.mock(return_value=httpx.Response(401, json={"Response": "False", "Error": "Request limit reached!"}))
+        assert c.get_ratings("tt1") == none
+        route.mock(return_value=httpx.Response(200, json={"Response": "False", "Error": "Incorrect IMDb ID."}))
+        assert c.get_ratings("tt1") == c.get_ratings("tt1") == none
+    assert route.call_count == 3

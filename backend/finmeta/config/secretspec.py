@@ -136,6 +136,10 @@ def secret_specs(cfg) -> List[SecretSpec]:
             ),
         ),
     ]
+    out.append(SecretSpec(
+        name="assistant_key", env_var="FINMETA_ASSISTANT_KEY", short="Assistant API key",
+        long=("Optional. Key for the model server the assistant uses, sent only to the address set "
+              "under `assistant.url`. A model on your own network usually needs none.")))
     out.extend(NOTIFY_SECRETS)
     out.extend(_arr_instance_specs(cfg))
     # Cover instance keys already saved in the store whose config entry does

@@ -30,6 +30,17 @@ SESSION_TTL = 7 * 24 * 3600  # 7 days
 #: with the weaker rule on the first-run path that actually matters; see
 #: docs/SECURITY_REVIEW.md "M1").
 MIN_PASSWORD_LENGTH = 8
+#: bcrypt refuses more than this (bytes, so fewer characters for e.g. "å").
+MAX_PASSWORD_BYTES = 72
+
+
+def password_problem(password: str) -> Optional[str]:
+    """Why ``password`` can not be the admin password, or None."""
+    if len(password) < MIN_PASSWORD_LENGTH:
+        return f"new password must be at least {MIN_PASSWORD_LENGTH} characters"
+    if len(password.encode("utf-8", "replace")) > MAX_PASSWORD_BYTES:
+        return f"new password must be at most {MAX_PASSWORD_BYTES} characters (letters like æ, ø and å count as two)"
+    return None
 
 
 def cookie_name(request) -> str:
@@ -137,12 +148,11 @@ class AuthStore:
         try:
             password_ok = bcrypt.checkpw(
                 password.encode("utf-8"), self._hash.encode("utf-8"))
+            # Bytes: compare_digest raises on a str with anything but ASCII.
+            return password_ok and (username is None or _secrets.compare_digest(
+                username.encode("utf-8"), self._username.encode("utf-8")))
         except ValueError:
             return False
-        if username is not None and not _secrets.compare_digest(
-                username, self._username):
-            return False
-        return password_ok
 
     def set_username(self, username: str) -> None:
         """Change the account's login name (preserves the password hash)."""
@@ -152,9 +162,7 @@ class AuthStore:
         self._username = u
         self._persist()
 
-    def update_password(self, password: str) -> None:
-        self._hash = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
-        self._persist()
+    update_password = set_password
 
     def _persist(self) -> None:
         data = {"username": self._username}

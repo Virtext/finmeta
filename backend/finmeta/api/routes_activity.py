@@ -16,12 +16,25 @@ from finmeta.api.deps import get_ctx
 from finmeta.api.run_service import scope_parts, submit_run
 from finmeta.api.state import AppContext
 from finmeta.engine.jobs import finish_run, get_run, list_runs_page, log as job_log, run_log_summary
+from finmeta.engine.runs import has_effects, has_manifest, has_record
 
 logger = logging.getLogger("finmeta.api.activity")
 
 router = APIRouter(prefix="/api", tags=["activity"])
 
 _ACTIONS = ("plan", "apply", "scan")
+
+
+def _undoable(ctx: AppContext, row: Dict[str, Any]) -> bool:
+    """Whether the row gets an Undo button. A run that failed part-way has no
+    write count, only its manifest. Only looks for the file: this is polled, and
+    has_record() may read the whole write history."""
+    status = row.get("status")
+    if row.get("action") == "undo" or status == "running":
+        return False
+    return bool(row.get("files_written")) or has_effects(
+        row["run_id"], config_dir=ctx.config_dir) or (
+        status != "ok" and has_manifest(row["run_id"], config_dir=ctx.config_dir))
 
 
 def _duration(row: Dict[str, Any]) -> Optional[float]:
@@ -43,7 +56,7 @@ def _duration(row: Dict[str, Any]) -> Optional[float]:
 def activity(
     ctx: AppContext = Depends(get_ctx),
     limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=10**9),
     status: Optional[str] = Query(default=None),
     action: Optional[str] = Query(default=None),
 ) -> dict:
@@ -75,7 +88,8 @@ def activity(
                           if extra.get("last_error") else None,
             # A row from an older version has no recorded action, so there is
             # nothing to resubmit -- the UI disables Retry on these.
-            "retryable": bool(row.get("action")),
+            "retryable": bool(row.get("action")) and row.get("action") != "undo",
+            "undoable": _undoable(ctx, row),
         })
 
     active_id = ctx.active_run
@@ -163,6 +177,9 @@ def retry_run(run_id: str, ctx: AppContext = Depends(get_ctx)) -> dict:
     if row is None:
         raise HTTPException(status_code=404, detail=f"no such run {run_id!r}")
     action = row.get("action")
+    if action == "undo":
+        raise HTTPException(status_code=422,
+                            detail="an undo cannot be retried -- press Undo on the original run")
     if not action:
         raise HTTPException(
             status_code=422,
@@ -182,6 +199,28 @@ def retry_run(run_id: str, ctx: AppContext = Depends(get_ctx)) -> dict:
         raise HTTPException(status_code=409, detail=err)
     return {"job_id": new_run_id, "action": action, "scope": row.get("scope"),
             "status": "running"}
+
+
+@router.post("/activity/{run_id}/undo")
+def undo_run(run_id: str, ctx: AppContext = Depends(get_ctx)) -> dict:
+    """Restore the files a run overwrote, delete the ones it created, and put
+    back the collections and playlists it changed.
+
+    Files: same engine as ``finmeta undo``, without its ``--force``.
+    """
+    if get_run(ctx.db_path, run_id) is None:
+        raise HTTPException(status_code=404, detail=f"no such run {run_id!r}")
+    if ctx.config.dry_run:
+        raise HTTPException(status_code=409,
+                            detail="dry_run is true -- set it to false in config before undoing")
+    if not has_record(run_id, config_dir=ctx.config_dir):
+        raise HTTPException(status_code=409,
+                            detail="there is no record of what this run wrote, so it "
+                                   "cannot be undone safely from here")
+    new_run_id, err = submit_run(ctx, "undo", item_ids=[run_id])
+    if err:
+        raise HTTPException(status_code=409, detail=err)
+    return {"job_id": new_run_id, "status": "running"}
 
 
 @router.delete("/activity/queued")

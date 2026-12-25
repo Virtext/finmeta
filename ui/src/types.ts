@@ -274,11 +274,19 @@ export interface ScanFinding {
   fixed_at: string | null;        // a fix was submitted; rescan to confirm
 }
 
+export interface ScanHealth {
+  score: number;                  // 0-100, share of titles with nothing wrong
+  previous: number | null;        // last scan of the same scope and depth
+  first: { check: string; count: number; fixable: number; points: number }[];
+}
+
 export interface LatestScanResp {
   scan: ScanRow | null;
   counts: ScanCounts;
   /** How many item+check pairs the operator chose to ignore. */
   ignored?: number;
+  /** null: no clean finished scan to judge. */
+  health: ScanHealth | null;
 }
 export interface FindingsResp {
   scan_id: string;
@@ -321,6 +329,7 @@ export interface ActivityRun {
   warnings: number;
   last_error: string | null;
   retryable: boolean;
+  undoable: boolean;
 }
 
 export interface QueuedLibrary { action: string; library: string; tier: number }

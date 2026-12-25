@@ -7,6 +7,8 @@ from __future__ import annotations
 from pathlib import Path
 
 
+import pytest
+
 from finmeta.engine.nfo import movie_nfo, tvshow_nfo
 
 GOLDEN = Path(__file__).parent / "golden" / "nfo"
@@ -178,3 +180,42 @@ class TestCertification:
             {"iso_3166_1": "US", "rating": "TV-MA"},
         ]}}
         assert b"<mpaa>TV-MA</mpaa>" in tvshow_nfo(data, 1396)
+
+
+class TestAgeRatingCountries:
+    """3.0: the user's own countries come before US and GB."""
+    DATA = {**MATRIX, "release_dates": {"results": [
+        {"iso_3166_1": c, "release_dates": [{"certification": v}]}
+        for c, v in (("US", "G"), ("GB", "U"), ("DE", "12"), ("SE", "11"))]}}
+
+    @pytest.mark.parametrize("countries,want", [
+        ([], b"<mpaa>G</mpaa>"), (["DE"], b"<mpaa>DE-12</mpaa>"), (["NO", "SE", "DE"], b"<mpaa>SE-11</mpaa>"),
+        (["NO"], b"<mpaa>G</mpaa>"), (["GB", "DE"], b"<mpaa>GB-U</mpaa>")])
+    def test_the_first_country_with_a_rating_wins(self, countries, want):
+        assert want in movie_nfo(self.DATA, 603, MOVIE_FIELDS, countries=countries)
+
+    def test_shows_too(self):
+        data = {**BREAKING_BAD, "content_ratings": {"results": [
+            {"iso_3166_1": "US", "rating": "TV-G"}, {"iso_3166_1": "DE", "rating": "12"}]}}
+        assert b"<mpaa>DE-12</mpaa>" in tvshow_nfo(data, 1396, countries=["DE"])
+
+    def test_plan_and_apply_use_the_same_setting(self, tmp_config):
+        """The planned NFO hash and the written NFO must agree, or apply refuses the file."""
+        from types import SimpleNamespace
+
+        from finmeta.config.models import Config
+        from finmeta.engine import executor
+        from finmeta.engine.plan import ItemPlan
+        cfg = Config(server={"url": "http://x"}, age_rating_countries=["de"])
+        tmdb = SimpleNamespace(movie_details=lambda i, language=None: self.DATA)
+        item = ItemPlan(item_id="m1", item_name="x", media_type="movie", tmdb_id=603)
+        assert b"<mpaa>DE-12</mpaa>" in executor._nfo_bytes(item, cfg, tmdb)
+
+    def test_countries_are_checked_and_tidied(self):
+        from finmeta.config.models import Config
+        ok = Config(server={"url": "http://x"}, age_rating_countries=[" no", "SE", "NO"])
+        assert ok.age_rating_countries == ["NO", "SE"]
+        assert Config(server={"url": "http://x"}).age_rating_countries == []
+        for bad in (["Norway"], ["N1"], [""], "NO"):
+            with pytest.raises(ValueError):
+                Config(server={"url": "http://x"}, age_rating_countries=bad)

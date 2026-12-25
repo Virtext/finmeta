@@ -12,8 +12,12 @@ No API key required.
 from __future__ import annotations
 
 import gzip
+import logging
+import os
 import sqlite3
+import threading
 import time
+import zlib
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
@@ -21,6 +25,9 @@ import httpx
 
 DEFAULT_DATASET_URL = "https://datasets.imdbws.com/title.ratings.tsv.gz"
 TTL = 24 * 3600  # 24 hours
+RETRY_AFTER = 900.0  # seconds to wait after a failed download
+
+logger = logging.getLogger(__name__)
 
 
 def _parse_float(value: Any) -> Optional[float]:
@@ -70,13 +77,21 @@ class ImdbDatasetsClient:
     def _ensure_downloaded(self) -> None:
         if not self._needs_download():
             return
-        if self._http is not None:
-            data = self._http(self.dataset_url)
-        else:
-            r = httpx.get(self.dataset_url, timeout=120.0, follow_redirects=True)
-            r.raise_for_status()
-            data = r.content
-        self._gz_path.write_bytes(data)
+        try:
+            if self._http is not None:
+                data = self._http(self.dataset_url)
+            else:
+                r = httpx.get(self.dataset_url, timeout=120.0, follow_redirects=True)
+                r.raise_for_status()
+                data = r.content
+        except Exception as exc:
+            if not self._gz_path.exists():
+                raise
+            logger.warning("IMDb dataset refresh failed, using the old copy: %s", exc)
+            return
+        tmp = self._gz_path.with_suffix(".tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, self._gz_path)
 
     # -- index --------------------------------------------------------------
     def _connect(self) -> sqlite3.Connection:
@@ -104,28 +119,32 @@ class ImdbDatasetsClient:
             if self._gz_path.stat().st_mtime > self._db_path.stat().st_mtime:
                 rebuild = True
         if rebuild:
-            self._reindex()
+            tmp = self._db_path.with_suffix(".tmp")
+            tmp.unlink(missing_ok=True)
+            try:
+                self._reindex(tmp)
+                os.replace(tmp, self._db_path)  # readers never see a half-built index
+            except (OSError, EOFError, zlib.error):
+                # Not a gzip file (an error page, a cut download): drop it, or it
+                # counts as fresh and blocks the next download for 24h.
+                tmp.unlink(missing_ok=True)
+                self._gz_path.unlink(missing_ok=True)
+                raise
 
-    def _reindex(self) -> None:
-        conn = self._connect()
+    def _reindex(self, db_path: Path) -> None:
+        conn = sqlite3.connect(str(db_path))
         try:
-            conn.execute("DROP TABLE IF EXISTS imdb_ratings")
             conn.execute(
                 "CREATE TABLE imdb_ratings ("
                 " tconst TEXT PRIMARY KEY, avg REAL, num_votes INTEGER)"
             )
-            rows = []
             with gzip.open(self._gz_path, "rt", encoding="utf-8", errors="replace") as fh:
                 fh.readline()   # consume the header: tconst/averageRating/numVotes
-                for line in fh:
-                    parts = line.rstrip("\n").split("\t")
-                    if len(parts) < 3:
-                        continue
-                    rows.append((parts[0], _parse_float(parts[1]), _parse_int(parts[2])))
-            conn.executemany(
-                "INSERT OR REPLACE INTO imdb_ratings (tconst, avg, num_votes) VALUES (?, ?, ?)",
-                rows,
-            )
+                rows = (line.rstrip("\n").split("\t") for line in fh)
+                conn.executemany(  # streamed: the file has well over a million rows
+                    "INSERT OR REPLACE INTO imdb_ratings (tconst, avg, num_votes) VALUES (?, ?, ?)",
+                    ((p[0], _parse_float(p[1]), _parse_int(p[2])) for p in rows if len(p) >= 3),
+                )
             conn.commit()
         finally:
             conn.close()
@@ -157,4 +176,31 @@ class ImdbDatasetsClient:
         self.close()
 
 
-__all__ = ["ImdbDatasetsClient", "DEFAULT_DATASET_URL"]
+class ImdbRatings:
+    """The dataset as a rating source: opened (and downloaded) on the first
+    lookup, so building the sources never waits for the network."""
+
+    _lock = threading.Lock()              # one download/index at a time
+    _failed_at: Dict[str, float] = {}     # cache dir -> last failure, across runs
+
+    def __init__(self, cache_dir: str) -> None:
+        self.cache_dir = cache_dir
+        self._client: Optional[ImdbDatasetsClient] = None
+
+    def get_ratings(self, imdb_id: str) -> Dict[str, Optional[float]]:
+        with self._lock:
+            if self._client is None and (
+                    time.monotonic() - self._failed_at.get(self.cache_dir, float("-inf"))
+                    >= RETRY_AFTER):
+                try:
+                    self._client = ImdbDatasetsClient(cache_dir=self.cache_dir)
+                except Exception as exc:  # noqa: BLE001
+                    self._failed_at[self.cache_dir] = time.monotonic()
+                    logger.warning("IMDb dataset unavailable, retrying in %d min: %s",
+                                   RETRY_AFTER // 60, exc)
+        if self._client is None:
+            return {"imdb": None, "imdb_votes": None}
+        return self._client.get_ratings(imdb_id)
+
+
+__all__ = ["ImdbDatasetsClient", "ImdbRatings", "DEFAULT_DATASET_URL"]

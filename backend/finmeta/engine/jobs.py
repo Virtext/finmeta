@@ -145,6 +145,17 @@ def finish_run(
             logger.exception("finish listener failed for run %s", run_id)
 
 
+def fail_unfinished(db_path: Path) -> None:
+    """Mark the runs a stopped Finmeta left as "running" as failed. Called at
+    start, when no worker exists: such a row could never be retried or undone."""
+    init_db(db_path)
+    with _conn(db_path) as conn:
+        ids = [r["run_id"] for r in conn.execute("SELECT run_id FROM runs WHERE status = 'running'")]
+        conn.execute("UPDATE runs SET status = 'error', finished_at = ? WHERE status = 'running'", (_utcnow(),))
+    for run_id in ids:
+        log(db_path, run_id, "error", "interrupted: Finmeta stopped before this run was done")
+
+
 def log(db_path: Path, run_id: str, level: str, message: str) -> None:
     """Append one log entry."""
     with _conn(db_path) as conn:
@@ -272,7 +283,7 @@ def get_job_log(db_path: Path, run_id: str) -> List[Dict[str, Any]]:
 
 
 __all__ = [
-    "DEFAULT_DB_PATH", "init_db", "start_run", "finish_run",
+    "DEFAULT_DB_PATH", "init_db", "start_run", "finish_run", "fail_unfinished",
     "list_runs_page", "run_log_summary",
     "log", "log_many", "list_runs", "get_run", "get_job_log",
 ]

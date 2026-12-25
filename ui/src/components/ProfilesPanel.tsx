@@ -16,7 +16,7 @@ interface Props { onSaved?: () => void; onEditInOverlays?: (lib: string) => void
 
 // config/models.py MovieArtwork / TvArtwork field sets -- all default false.
 const MOVIE_ARTWORK_KINDS = ['poster', 'backdrop', 'logo', 'landscape'] as const;
-const TV_ARTWORK_KINDS = ['poster', 'backdrop', 'logo', 'season_posters', 'season_badges', 'episode_thumbs'] as const;
+const TV_ARTWORK_KINDS = ['poster', 'backdrop', 'logo', 'season_posters', 'season_badges'] as const;
 
 export default function ProfilesPanel({ onSaved, onEditInOverlays }: Props) {
   const server = useServerInfo().name;
@@ -410,7 +410,7 @@ export default function ProfilesPanel({ onSaved, onEditInOverlays }: Props) {
       </p>
 
       <div className="profiles-create-row">
-        <input type="text" value={newName} placeholder="new profile name…"
+        <input type="text" value={newName} placeholder="new profile name…" aria-label="New profile name"
                className="config-input" onChange={(e) => setNewName(e.target.value)}
                onKeyDown={(e) => { if (e.key === 'Enter') void createProfile(); }} />
         <button className="btn primary" onClick={() => void createProfile()} disabled={busy || !newName.trim()}>Create</button>

@@ -13,11 +13,13 @@ restores the same bytes and deletes nothing new.
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import logging
 import os
 import shutil
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
@@ -45,6 +47,9 @@ class RunFile(BaseModel):
     kind: Optional[str] = None
     base_ref: Optional[str] = None
     base_sha256: Optional[str] = None
+    #: The media-server item that has to re-read this file after an undo. None
+    #: in older manifests and for files the server is never asked to re-read.
+    item_id: Optional[str] = None
 
 
 # Every manifest entry of a pruned run dir is appended here first, so the
@@ -57,8 +62,8 @@ class Manifest(BaseModel):
 
     run_id: str
     files: List[RunFile] = Field(default_factory=list)
-    # API calls the run made (collections/playlists). Restored in a later
-    # session; recorded here so the manifest is complete.
+    # API calls the run made (collections/playlists). What they changed, for
+    # undo, is in api_effects.json (record_effects).
     api_actions: List[dict] = Field(default_factory=list)
 
     def to_json(self) -> str:
@@ -74,6 +79,13 @@ class UndoResult:
     #: original -- something ELSE changed them since (audit B3). Pass
     #: ``force=True`` to undo() to revert these anyway.
     skipped: List[str] = field(default_factory=list)
+    #: "overwrite" paths whose backup copy is gone (retention cleanup): they
+    #: keep what the run wrote.
+    missing: List[str] = field(default_factory=list)
+    #: "<path>: <reason>" for files that could not be written or removed.
+    failed: List[str] = field(default_factory=list)
+    #: Manifest entries behind ``restored`` and ``deleted``.
+    changed: List[RunFile] = field(default_factory=list)
     #: Set when there was no manifest and this is a best-effort reconstruction
     #: from the backup tree (audit B2): "create"d files are unrecoverable then.
     incomplete: bool = False
@@ -93,8 +105,10 @@ def _relpath(path: Path, config_dir: Path) -> str:
 
 
 def _abs_from_rel(rel: str, config_dir: Path) -> Path:
-    root = Path(config_dir).resolve().parent
-    return root / rel
+    """Undo :func:`_relpath`, which counts media outside the config dir's
+    parent from "/" (always the case for a further server's config dir)."""
+    inside, outside = Path(config_dir).resolve().parent / rel, Path(os.sep) / rel
+    return outside if outside.parent.is_dir() and not inside.parent.is_dir() else inside
 
 
 def _backups_dir(run_id: str, config_dir: Path) -> Path:
@@ -103,6 +117,39 @@ def _backups_dir(run_id: str, config_dir: Path) -> Path:
 
 def _manifest_path(run_id: str, config_dir: Path) -> Path:
     return Path(config_dir) / "runs" / run_id / "manifest.json"
+
+
+#: One line per written file while a run is under way. Rewriting the whole
+#: manifest after each file made 20,000 files take minutes of that alone.
+JOURNAL = "files.jsonl"
+
+
+def record_file(run_id: str, entry: RunFile, *, config_dir: Path = DEFAULT_CONFIG_DIR) -> None:
+    """Note one written file, so an interrupted run can still be undone.
+    The final :func:`record` replaces these notes."""
+    journal = Path(config_dir) / "runs" / run_id / JOURNAL
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    with journal.open("a", encoding="utf-8") as fh:
+        fh.write(entry.model_dump_json() + "\n")
+
+
+def _run_data(run_dir: Path) -> Optional[dict]:
+    """What a run dir says the run wrote: the notes of a run that has not
+    finished (or never did), else its manifest. None when there is neither."""
+    try:
+        lines = (run_dir / JOURNAL).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        try:
+            return json.loads((run_dir / "manifest.json").read_text())
+        except FileNotFoundError:
+            return None
+    files = []
+    for line in lines:
+        try:
+            files.append(json.loads(line))
+        except ValueError:  # the line being written when the run was cut off
+            continue
+    return {"run_id": run_dir.name, "files": files}
 
 
 # -- public API -------------------------------------------------------------
@@ -132,18 +179,42 @@ def record(manifest: Manifest, *, config_dir: Path = DEFAULT_CONFIG_DIR,
            durable: bool = True) -> Path:
     """Persist ``manifest`` to ``config/runs/<run_id>/manifest.json`` (atomically:
     a torn manifest would leave undo with only the backups to go on).
-    ``durable=False`` skips the fsync (per-file rewrites; the final record is durable)."""
+    ``durable=False`` skips the fsync and keeps the notes: it is not the final one."""
     from finmeta.api.atomic import write_text_atomic  # lazy: finmeta.api imports the engine
     mp = _manifest_path(manifest.run_id, config_dir)
     write_text_atomic(mp, manifest.to_json() + "\n", fsync=durable)
+    if durable:
+        (mp.parent / JOURNAL).unlink(missing_ok=True)
     return mp
 
 
 def load_manifest(run_id: str, *, config_dir: Path = DEFAULT_CONFIG_DIR) -> Manifest:
     mp = _manifest_path(run_id, config_dir)
-    if not mp.is_file():
+    data = _run_data(mp.parent)
+    if data is None:
         raise FileNotFoundError(f"no manifest for run {run_id!r}: {mp}")
-    return Manifest.model_validate_json(mp.read_text())
+    return Manifest.model_validate(data)
+
+
+def _effects_path(run_id: str, config_dir: Path) -> Path:
+    return Path(config_dir) / "runs" / run_id / "api_effects.json"
+
+
+def record_effects(run_id: str, effects: List[dict], *,
+                   config_dir: Path = DEFAULT_CONFIG_DIR) -> None:
+    """What the run changed on the media server (executor._apply_api_action). A
+    file of its own, so its presence alone says the run has something to undo."""
+    from finmeta.api.atomic import write_text_atomic  # lazy: finmeta.api imports the engine
+    write_text_atomic(_effects_path(run_id, config_dir), json.dumps(effects, indent=2) + "\n")
+
+
+def has_effects(run_id: str, *, config_dir: Path = DEFAULT_CONFIG_DIR) -> bool:
+    return _effects_path(run_id, config_dir).is_file()
+
+
+def load_effects(run_id: str, *, config_dir: Path = DEFAULT_CONFIG_DIR) -> List[dict]:
+    p = _effects_path(run_id, config_dir)
+    return json.loads(p.read_text()) if p.is_file() else []
 
 
 def run_epoch(run_id: str) -> float:
@@ -169,8 +240,9 @@ def run_epoch(run_id: str) -> float:
 
 
 #: ``{resolved config_dir: (signature, {path: status})}`` -- see
-#: ``_first_touch_index``. Run dirs are only ever added, so the signature is
-#: just how many there are plus the highest name.
+#: ``_first_touch_index``. Run dirs are only ever added, so the signature is how
+#: many there are, the newest one, and whether that one has finished: another
+#: server may ask while it is still writing.
 _FIRST_TOUCH_CACHE: dict = {}
 
 
@@ -198,7 +270,8 @@ def _first_touch_index(config_dir: Path) -> dict:
         hist_size = hist.stat().st_size
     except OSError:
         hist_size = 0
-    signature = (len(names), names[-1] if names else "", hist_size)
+    newest = max((n for n in names if n.startswith("run-")), default="")
+    signature = (len(names), newest, (runs_dir / newest / "manifest.json").is_file(), hist_size)
     key = str(Path(config_dir).resolve())
     cached = _FIRST_TOUCH_CACHE.get(key)
     if cached is not None and cached[0] == signature:
@@ -226,13 +299,10 @@ def _first_touch_index(config_dir: Path) -> dict:
                 continue
             _note(entry, run_epoch(str(entry.get("run_id", ""))))
     for name in names:
-        mp = runs_dir / name / "manifest.json"
-        if not mp.is_file():
-            continue
         try:
-            data = json.loads(mp.read_text())
+            data = _run_data(runs_dir / name) or {}
         except Exception:
-            logger.debug("couldn't parse %s, skipping", mp, exc_info=True)
+            logger.debug("couldn't parse the manifest of %s, skipping", name, exc_info=True)
             continue
         epoch = run_epoch(name)
         for entry in data.get("files") or []:
@@ -359,8 +429,32 @@ def _manifest_from_history(run_id: str, config_dir: Path) -> Optional[Manifest]:
     return Manifest(run_id=run_id, files=files) if files else None
 
 
+def has_manifest(run_id: str, *, config_dir: Path = DEFAULT_CONFIG_DIR) -> bool:
+    mp = _manifest_path(run_id, config_dir)
+    return mp.is_file() or (mp.parent / JOURNAL).is_file()
+
+
+def has_record(run_id: str, *, config_dir: Path = DEFAULT_CONFIG_DIR) -> bool:
+    """True when ``undo`` knows what the run wrote (manifest or history), so it
+    will not fall back to guessing from the backup tree."""
+    return (has_manifest(run_id, config_dir=config_dir)
+            or _manifest_from_history(run_id, config_dir) is not None)
+
+
 def _sha256_file(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+@contextmanager
+def write_lock(config_dir: Path):
+    """One writer at a time across processes: the web app, and ``finmeta apply``
+    or ``undo`` in a terminal. Waits for the other one to finish."""
+    fd = os.open(config_dir, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def undo(run_id: str, *, config_dir: Path = DEFAULT_CONFIG_DIR,
@@ -395,34 +489,42 @@ def undo(run_id: str, *, config_dir: Path = DEFAULT_CONFIG_DIR,
     bdir = _backups_dir(run_id, config_dir)
     result = UndoResult()
     for entry in manifest.files:
-        target = Path(entry.path)
-        if entry.status == "overwrite" and entry.backup_relpath:
-            bk = bdir / entry.backup_relpath
-            if not bk.is_file():
-                continue
-            if not force and entry.content_sha256 and target.is_file():
-                current = _sha256_file(target)
-                if current not in (entry.content_sha256, _sha256_file(bk)):
-                    result.skipped.append(entry.path)
-                    continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(bk, target)
-            result.restored.append(entry.path)
-        elif entry.status == "create":
-            if not target.is_file():
-                continue
-            if not force and entry.content_sha256:
-                current = _sha256_file(target)
-                if current != entry.content_sha256:
-                    result.skipped.append(entry.path)
-                    continue
-            target.unlink()
-            result.deleted.append(entry.path)
-        elif entry.status == "delete":
-            # A removed placeholder: nothing to restore (resurrecting it over
-            # real content would be wrong), so this is an intentional no-op.
-            pass
+        try:
+            _undo_entry(entry, bdir, result, force)
+        except OSError as exc:  # one read-only file must not stop the rest
+            result.failed.append(f"{entry.path}: {exc.strerror or exc}")
     return result
+
+
+def _undo_entry(entry: RunFile, bdir: Path, result: UndoResult, force: bool) -> None:
+    from finmeta.api.atomic import write_bytes_atomic  # lazy: finmeta.api imports the engine
+    target = Path(entry.path)
+    if entry.status == "overwrite" and entry.backup_relpath:
+        bk = bdir / entry.backup_relpath
+        if not bk.is_file():
+            result.missing.append(entry.path)
+            return
+        if not force and entry.content_sha256 and target.is_file():
+            if _sha256_file(target) not in (entry.content_sha256, _sha256_file(bk)):
+                result.skipped.append(entry.path)
+                return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # Atomic: a half-written file matches neither hash, so the next undo would skip it.
+        write_bytes_atomic(target, bk.read_bytes(), bk.stat().st_mode & 0o777)
+        shutil.copystat(bk, target)
+        result.restored.append(entry.path)
+        result.changed.append(entry)
+    elif entry.status == "create":
+        if not target.is_file():
+            return
+        if not force and entry.content_sha256 and _sha256_file(target) != entry.content_sha256:
+            result.skipped.append(entry.path)
+            return
+        target.unlink()
+        result.deleted.append(entry.path)
+        result.changed.append(entry)
+    # "delete" (a removed placeholder) is an intentional no-op: resurrecting it
+    # over real content would be wrong.
 
 
 def _plan_epoch(p: Path) -> float:
@@ -494,13 +596,10 @@ def _archive_manifest(run_dir: Path, history: Path) -> None:
     (unchanged ones never reach a manifest), so it grows slowly. Rotate it if
     it ever gets large.
     """
-    mp = run_dir / "manifest.json"
-    if not mp.is_file():
-        return
     try:
-        data = json.loads(mp.read_text())
+        data = _run_data(run_dir) or {}
     except Exception:
-        logger.debug("couldn't parse %s, not archived", mp, exc_info=True)
+        logger.debug("couldn't parse the manifest of %s, not archived", run_dir, exc_info=True)
         return
     lines = [json.dumps({"run_id": data.get("run_id") or run_dir.name, **e}, sort_keys=True)
              for e in data.get("files") or [] if isinstance(e, dict)]
@@ -510,8 +609,8 @@ def _archive_manifest(run_dir: Path, history: Path) -> None:
 
 
 __all__ = [
-    "Manifest", "RunFile", "UndoResult",
-    "backup", "record", "load_manifest", "undo",
+    "Manifest", "RunFile", "UndoResult", "write_lock",
+    "backup", "record", "record_file", "load_manifest", "undo",
     "created_by_finmeta", "finmeta_ever_wrote", "find_original_backup", "run_epoch",
     "prune_runs_dir", "DEFAULT_CONFIG_DIR",
 ]

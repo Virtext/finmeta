@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
+import { BASE,
   backupExportUrl, deleteBundle, getBundles, getHelp, inspectBundleFile,
   inspectStoredBundle, restoreBundleFile, restoreStoredBundle, snapshotBackup,
 } from '../api';
@@ -159,7 +159,7 @@ export default function BackupPage({ onBack }: Props) {
                     </td>
                     <td className="activity-actions">
                       <a className="btn btn-ghost"
-                         href={`/api/backup/bundles/${encodeURIComponent(b.name)}`}
+                         href={`${BASE}/api/backup/bundles/${encodeURIComponent(b.name)}`}
                          download>Download</a>
                       <button className="btn" disabled={busy}
                               onClick={() => inspect({ kind: 'stored', name: b.name,
@@ -186,7 +186,7 @@ export default function BackupPage({ onBack }: Props) {
           </p>
           <div className="backup-actions">
             <input
-              ref={fileInput} type="file" accept=".zip,application/zip" disabled={busy}
+              ref={fileInput} type="file" aria-label="Backup file to restore" accept=".zip,application/zip" disabled={busy}
               onChange={(e) => {
                 const f = e.target.files?.[0];
                 if (f) void inspect({ kind: 'file', file: f, label: f.name });

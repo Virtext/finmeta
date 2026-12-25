@@ -6,10 +6,12 @@ line and yields no candidates.
 from __future__ import annotations
 
 import logging
+import time
 from typing import Iterable, List, Optional
 
 import httpx
 
+from finmeta import retry
 from finmeta.sources.candidate import Candidate
 from finmeta.sources.cache import SqliteCache, cache_key
 from finmeta.sources.tmdb import RateLimiter
@@ -25,6 +27,11 @@ logger = logging.getLogger("finmeta.sources.fanart")
 # profiling library-load latency after fixing the URL bug above (that fix
 # made fanart actually succeed, which is what made this cost visible).
 TTL = 30 * 86400
+NOT_FOUND_TTL = 86400  # fanart.tv does not know the title: ask again tomorrow
+# When fanart.tv does not answer: how long it is left alone (or every title of a run would wait for
+# it), and how long an expired answer is used instead (without it, posters would change to another source).
+PAUSE = 300.0
+STALE_TTL = 86400
 
 # (kind) -> fanart.tv response key, per media type.
 _KIND_KEY = {
@@ -51,7 +58,7 @@ class FanartSource:
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
         self.image_base = image_base.rstrip("/")
-        self._http = http_client if http_client is not None else httpx.Client()
+        self._http = http_client if http_client is not None else httpx.Client(timeout=30.0)
         self._owns_http = http_client is None
         self.min_interval = min_interval
         # min_interval was accepted and stored here but never actually
@@ -60,6 +67,8 @@ class FanartSource:
         # for real rate limiting across sources after a large bulk plan ran
         # for a while; this is the one that looked like it already had it.
         self.limiter = RateLimiter(min_interval)
+        self._down_until = 0.0
+        self._down: Optional[httpx.HTTPError] = None
         self.enabled = bool(api_key)
         self._cache = SqliteCache(cache_path)
         if not self.enabled:
@@ -68,14 +77,35 @@ class FanartSource:
     def _endpoint(self, media_type: str, external_id) -> str:
         return f"{self.base_url}/{_URL_SEGMENT.get(media_type, media_type)}/{external_id}"
 
+    def _ask(self, url: str) -> httpx.Response:
+        if self._down is not None and time.monotonic() < self._down_until:
+            raise self._down
+        self.limiter.wait()
+        try:
+            resp = retry.read(lambda: self._http.get(url, params={"api_key": self.api_key}))
+        except httpx.HTTPError as exc:
+            self._down, self._down_until = exc, time.monotonic() + PAUSE
+            raise
+        self._down = None
+        return resp
+
     def candidates_for(self, media_type: str, external_id, kinds: Iterable[str]) -> List[Candidate]:
         if not self.enabled:
             return []
         cache_k = cache_key(f"/fanart/{media_type}/{external_id}")
+        old = self._cache.stale(cache_k)
         data = self._cache.get(cache_k)
         if data is None:
-            self.limiter.wait()
-            resp = self._http.get(self._endpoint(media_type, external_id), params={"api_key": self.api_key})
+            try:
+                resp = self._ask(self._endpoint(media_type, external_id))
+            except httpx.HTTPError:
+                if old is None:
+                    raise
+                self._cache.set(cache_k, old, STALE_TTL)
+                return self.candidates_for(media_type, external_id, kinds)
+            if resp.status_code == 404:
+                self._cache.set(cache_k, {}, NOT_FOUND_TTL)
+                return []
             if resp.status_code != 200:
                 logger.warning("fanart.tv GET %s -> HTTP %s", self._endpoint(media_type, external_id), resp.status_code)
                 return []

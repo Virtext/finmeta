@@ -186,9 +186,19 @@
 
   /* Any two-pane layout that hardcodes a fixed side-column width (e.g.
      LibraryPage's item-detail poster strip) stacks instead of overflowing. */
-  .fm-stack-on-mobile { display: block !important; }
+  .fm-stack-on-mobile { display: flex !important; flex-direction: column; }
   .fm-stack-on-mobile > * { width: 100% !important; }
-  .fm-detail-pane { position: static; max-height: none; overflow-y: visible; }
+  /* The opened title comes before the poster grid, not below 50 posters. */
+  .fm-detail-pane { position: static; max-height: none; overflow-y: visible; order: -1; }
+
+  .fm-topbar { padding: 0 10px; gap: 6px; }
+  .fm-topbar__crumb { min-width: 0; white-space: nowrap; }
+  .fm-topbar__here { overflow: hidden; text-overflow: ellipsis; }
+  .fm-topbar__run { min-width: 0; overflow: hidden; }
+}
+@media (max-width: 640px) {
+  .fm-topbar__wide { display: none; }
+  .fm-topbar__search { width: auto !important; max-width: none !important; margin-left: 4px !important; }
 }
 
 /* Health sub-pages (2026-11-28) */
@@ -236,3 +246,6 @@
 .fm-navitem__dot { width: 7px; height: 7px; border-radius: 999px; background: var(--accent); flex: none; }
 .fm-whatsnew__sub { list-style: none; margin-left: 16px; color: var(--text-faint); }
 .fm-whatsnew__date { color: var(--text-faint); font-size: 12px; }
+
+.fm-sidebar__server { margin: 0 10px 10px; }
+.fm-sidebar__server .fm-select { width: 100%; }

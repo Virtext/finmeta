@@ -25,8 +25,9 @@ class MatchResult:
     """Outcome of matching a single Jellyfin item to TMDb."""
     item: Item
     tmdb_id: Optional[int] = None
-    matched_by: Optional[str] = None  # "provider_id" | "title_year"
+    matched_by: Optional[str] = None  # "provider_id" | "title_year" | "manual"
     reason: str = ""  # populated when unmatched
+    failed: bool = False  # unmatched because TMDb answered with an error, not because it has nothing
 
 
 def _extract_year(name: str) -> Optional[int]:
@@ -58,12 +59,9 @@ def _match_by_provider(item: Item, tmdb: TmdbClient, media_type: str,
     # IMDb provider ID -> TMDb find
     imdb_id = item.provider_ids.get("Imdb")
     if imdb_id:
-        try:
-            result = tmdb.find_by_external_id(media_type, imdb_id, language)
-            if result and result.get("id"):
-                return int(result["id"])
-        except TmdbError:
-            pass
+        result = tmdb.find_by_external_id(media_type, imdb_id, language)
+        if result and result.get("id"):
+            return int(result["id"])
 
     return None
 
@@ -71,35 +69,21 @@ def _match_by_provider(item: Item, tmdb: TmdbClient, media_type: str,
 def _match_by_title_year(item: Item, tmdb: TmdbClient, media_type: str,
                          language: Optional[str] = None) -> Optional[int]:
     """Fallback: title + year search. Accept only if exactly one result
-    with matching year (+/-1 for movies)."""
+    with matching year (+/-1). A name without a year is searched as it is
+    first, then with the media server's own year."""
     query = _strip_year(item.name)
-    year = _extract_year(item.name)
-
-    try:
-        if media_type == "movie":
-            results = tmdb.search_movies(query, year=year, language=language)
-            # Accept exactly one result, or filter to matching year
-            if year is not None:
-                matching = [r for r in results
-                            if r.get("release_date") and
-                            abs(int(r["release_date"][:4]) - year) <= 1]
-                if len(matching) == 1:
-                    return int(matching[0]["id"])
-            elif len(results) == 1:
-                return int(results[0]["id"])
-        else:  # tvshow
-            results = tmdb.search_tv(query, year=year, language=language)
-            if year is not None:
-                matching = [r for r in results
-                            if r.get("first_air_date") and
-                            abs(int(r["first_air_date"][:4]) - year) <= 1]
-                if len(matching) == 1:
-                    return int(matching[0]["id"])
-            elif len(results) == 1:
-                return int(results[0]["id"])
-    except TmdbError:
-        pass
-
+    named = _extract_year(item.name)
+    search, date = ((tmdb.search_movies, "release_date") if media_type == "movie"
+                    else (tmdb.search_tv, "first_air_date"))
+    years = [named]
+    if named is None and item.production_year:
+        years.append(item.production_year)
+    for year in years:
+        results = search(query, year=year, language=language)
+        if year is not None:
+            results = [r for r in results if r.get(date) and abs(int(r[date][:4]) - year) <= 1]
+        if len(results) == 1:
+            return int(results[0]["id"])
     return None
 
 
@@ -109,17 +93,21 @@ def match_item(item: Item, tmdb: TmdbClient, media_type: str,
 
     ``media_type`` is "movie" or "tvshow".
     """
-    # Step 1: provider ID
-    tmdb_id = _match_by_provider(item, tmdb, media_type, language)
-    if tmdb_id is not None:
-        return MatchResult(item=item, tmdb_id=tmdb_id, matched_by="provider_id")
-
-    # Step 2: title + year
-    tmdb_id = _match_by_title_year(item, tmdb, media_type, language)
-    if tmdb_id is not None:
-        return MatchResult(item=item, tmdb_id=tmdb_id, matched_by="title_year")
+    error: Optional[TmdbError] = None
+    # Step 1: provider ID, step 2: title + year
+    for how, find in (("manual" if item.id_fixed else "provider_id", _match_by_provider),
+                      ("title_year", _match_by_title_year)):
+        try:
+            tmdb_id = find(item, tmdb, media_type, language)
+        except TmdbError as exc:
+            error = exc
+            continue
+        if tmdb_id is not None:
+            return MatchResult(item=item, tmdb_id=tmdb_id, matched_by=how)
 
     # Step 3: unmatched
+    if error is not None:
+        return MatchResult(item=item, failed=True, reason=f"TMDb could not be asked about {item.name!r}: {error}")
     return MatchResult(
         item=item, tmdb_id=None, matched_by=None,
         reason=f"no TMDb match for {item.name!r} (type={item.type})",

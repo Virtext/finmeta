@@ -53,10 +53,10 @@ def latest_scan(ctx: AppContext = Depends(get_ctx)) -> dict:
     ignored = scan_store.count_ignores(ctx.db_path)
     if scan is None:
         return {"scan": None, "counts": {"by_severity": {}, "by_group": {},
-                                         "by_check": {}}, "ignored": ignored}
+                                         "by_check": {}}, "ignored": ignored, "health": None}
     return {"scan": scan, "counts": scan_store.scan_counts(ctx.db_path,
                                                            scan["scan_id"]),
-            "ignored": ignored}
+            "ignored": ignored, "health": scan_store.scan_health(ctx.db_path, scan["scan_id"])}
 
 
 @router.post("/scans/{scan_id}/ignore")
@@ -103,7 +103,7 @@ def scan_findings(
     severity: Optional[str] = Query(default=None),
     check: Optional[str] = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=10**9),
 ) -> dict:
     """One page of findings. ``check`` takes a group or a full check code."""
     if scan_store.get_scan(ctx.db_path, scan_id) is None:

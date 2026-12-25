@@ -150,6 +150,15 @@ def test_failed_run_message(tmp_path):
     assert notify.message_for_run(_cfg(run_failed=False), db, "r1") is None
 
 
+def test_a_run_that_only_partly_worked_is_told(tmp_path):
+    db = tmp_path / "jobs.db"
+    _run(db, "r1", "apply", "partial", written=3, errors=["write failed"])
+    m = notify.message_for_run(_cfg(), db, "r1")
+    assert m.title == "Finmeta: apply finished with errors"
+    assert "wrote 3 file(s)" in m.body and "write failed" in m.body
+    assert notify.message_for_run(_cfg(run_failed=False), db, "r1") is None
+
+
 def test_apply_changes_vs_no_changes_vs_refused(tmp_path):
     db = tmp_path / "jobs.db"
     _run(db, "w", "apply", "ok", written=12)

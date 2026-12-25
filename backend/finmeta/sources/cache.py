@@ -48,6 +48,12 @@ class SqliteCache:
                 return None
         return json.loads(payload)
 
+    def stale(self, key: str) -> Optional[Any]:
+        """The value even if it has expired. Ask before :meth:`get`, which removes an expired one."""
+        with self._conn as conn:
+            row = conn.execute("SELECT payload FROM cache WHERE key = ?", (key,)).fetchone()
+        return json.loads(row[0]) if row else None
+
     def set(self, key: str, value: Any, ttl: float) -> None:
         with self._conn as conn:
             conn.execute(

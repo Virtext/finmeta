@@ -7,24 +7,32 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import threading
 import time
 import uuid
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+import httpx
+
 from finmeta.config.models import Config
 from finmeta.engine.jobs import finish_run, init_db, log, start_run
+from finmeta.engine.runs import has_effects, undo, write_lock
 from finmeta.engine import scan_store
 from finmeta.engine.diff import annotate_status
 from finmeta.engine.plan_builder import build_collections_plan, build_sonarr_index
 from finmeta.engine.scanner import ScanSettings, scan_library
-from finmeta.engine.executor import DryRunRefused, apply_plan
+from finmeta.engine.executor import DryRunRefused, apply_plan, reread_after_undo, undo_effects
 from finmeta.engine.lock_repair import repair_locked_series
 from finmeta.engine.plan import WritePlan
 
 from finmeta.api.state import AppContext
 
 logger = logging.getLogger("finmeta.api.runs")
+
+#: One apply writes at a time across all servers: they may share media folders,
+#: and the second must see which files the first one took.
+_APPLY_LOCK = threading.Lock()
 
 
 def _new_run_id() -> str:
@@ -44,7 +52,6 @@ def submit_run(
     run_id = _new_run_id()
     if not context.claim_run(run_id, action=action, library=library, item_id=item_id):
         return None, "a run is already in progress"
-    import threading
     t = threading.Thread(
         target=_worker, args=(context, run_id, action, library, item_id, tier, item_ids),
         daemon=True)
@@ -90,6 +97,14 @@ def _write_plan_json(context: AppContext, plan: WritePlan, run_id: str) -> Path:
     p = runs_dir / f"plan-{suffix}.json"
     p.write_text(context.redact(plan.to_json()) + "\n")
     return p
+
+
+def _reason(exc: Exception) -> str:
+    """The error, and for a failed request also who did not answer (never the query: it can hold a key)."""
+    if isinstance(exc, httpx.RequestError) and exc._request is not None:
+        url = exc.request.url
+        return f"{url.host}: {exc} ({exc.request.method} {url.path})"
+    return str(exc)
 
 
 def _set_plan_sha(context: AppContext, run_id: str, plan_sha: str) -> None:
@@ -154,7 +169,7 @@ def _do_plan(context: AppContext, run_id: str, cfg: Config,
         plan = context.get_plan(library=library, item_id=item_id,
                                 progress_cb=_progress_logger(db, run_id, "plan"))
     except Exception as exc:
-        log(db, run_id, "error", context.redact(f"plan failed: {exc}"))
+        log(db, run_id, "error", context.redact(f"plan failed: {_reason(exc)}"))
         finish_run(db, run_id, "error")
         return
     _set_plan_sha(context, run_id,
@@ -184,9 +199,15 @@ def _do_apply(context: AppContext, run_id: str, cfg: Config,
     start_run(db, run_id, "", action="apply", scope=scope)
     jf = context.make_jellyfin(cfg)
     tmdb = context.make_tmdb(cfg)
+    locked = False
     try:
         plan = context.get_plan(library=library, item_id=item_id,
                                 progress_cb=_progress_logger(db, run_id, "apply"))
+        if not _APPLY_LOCK.acquire(blocking=False):
+            log(db, run_id, "info", "waiting for another server's apply to finish")
+            _APPLY_LOCK.acquire()
+        locked = True
+        context.leave_foreign_files(plan)
         # A cached plan's create/update/unchanged is from when it was built;
         # another tool may have replaced or deleted those files since.
         annotate_status(plan)
@@ -200,18 +221,21 @@ def _do_apply(context: AppContext, run_id: str, cfg: Config,
                 f"provider warning: {w.provider} — {w.error} ({w.count} item(s) affected)")
         # Scope reflects an item-scoped apply too (webhook/fix runs).
         log(db, run_id, "info", f"apply started scope={scope}")
-        apply_plan(
-            plan, run_id, cfg, jf, tmdb,
-            config_dir=context.config_dir, db_path=db,
-            plan_path=str(plan_path),
-        )
+        with write_lock(context.config_dir):
+            apply_plan(
+                plan, run_id, cfg, jf, tmdb,
+                config_dir=context.config_dir, db_path=db,
+                plan_path=str(plan_path),
+            )
     except DryRunRefused as exc:
         log(db, run_id, "warn", context.redact(f"apply refused: {exc}"))
         finish_run(db, run_id, "refused")
     except Exception as exc:
-        log(db, run_id, "error", context.redact(f"apply failed: {exc}"))
+        log(db, run_id, "error", context.redact(f"apply failed: {_reason(exc)}"))
         finish_run(db, run_id, "error")
     finally:
+        if locked:
+            _APPLY_LOCK.release()
         # The apply changed files on disk, so every cached plan is stale. Kept,
         # the next scheduled apply reused it: no new items, no lock re-check.
         context.invalidate_plans()
@@ -243,7 +267,7 @@ def _do_collections(context: AppContext, run_id: str, cfg: Config) -> None:
         log(db, run_id, "warn", context.redact(f"collections refused: {exc}"))
         finish_run(db, run_id, "refused")
     except Exception as exc:
-        log(db, run_id, "error", context.redact(f"collections failed: {exc}"))
+        log(db, run_id, "error", context.redact(f"collections failed: {_reason(exc)}"))
         finish_run(db, run_id, "error")
     finally:
         jf.close()
@@ -311,7 +335,7 @@ def _do_scan(context: AppContext, run_id: str, cfg: Config,
                     config_dir=context.config_dir,
                 )
             except Exception as exc:
-                log(db, run_id, "error", context.redact(f"scan failed for {name}: {exc}"))
+                log(db, run_id, "error", context.redact(f"scan failed for {name}: {_reason(exc)}"))
                 status = "error"
                 continue
             if res.skipped_reason:
@@ -371,6 +395,51 @@ def _do_unlock(context: AppContext, run_id: str, cfg: Config,
     finish_run(db, run_id, "error" if stats["errors"] else "ok")
 
 
+def _do_undo(context: AppContext, run_id: str, target_id: str) -> None:
+    """Undo ``target_id`` as a run of its own: one slot, one log in Activity."""
+    db = context.db_path
+    init_db(db)
+    start_run(db, run_id, "", action="undo", scope=f"run:{target_id}")
+    log(db, run_id, "info", f"undo started: {target_id}")
+    # Never force: a file changed since the run stays as it is.
+    # Another server's apply may be writing to the same folders.
+    with _APPLY_LOCK, write_lock(context.config_dir):
+        result = undo(target_id, config_dir=context.config_dir)
+    context.invalidate_plans()
+    for path in result.skipped:
+        log(db, run_id, "warn", context.redact(f"left alone, changed since the run: {path}"))
+    for path in result.missing:
+        log(db, run_id, "warn", context.redact(f"not restored, backup is gone: {path}"))
+    for line in result.failed:
+        log(db, run_id, "error", context.redact(f"could not undo {line}"))
+    if any(f.item_id for f in result.changed):
+        try:
+            failures = reread_after_undo(context.make_jellyfin(), result.changed)
+        except Exception as exc:  # the files are already back; only the re-read is lost
+            failures = [str(exc)]
+        for line in failures:
+            log(db, run_id, "warn", context.redact(f"media server did not re-read {line}"))
+    elif result.changed:
+        log(db, run_id, "info", "the media server was not asked to re-read these files; "
+                                "scan the library there if it still shows the old ones")
+    put_back, server_failed = 0, False
+    if has_effects(target_id, config_dir=context.config_dir):
+        try:
+            put_back, notes = undo_effects(target_id, context.make_jellyfin(), context.config_dir)
+        except Exception as exc:
+            notes = [("error", f"collections and playlists were not undone: {exc}")]
+        for level, line in notes:
+            log(db, run_id, level, context.redact(line))
+        server_failed = any(level == "error" for level, _ in notes)
+    log(db, run_id, "info",
+        f"undo done: restored={len(result.restored)} removed={len(result.deleted)} "
+        f"skipped={len(result.skipped)} missing={len(result.missing)} "
+        f"failed={len(result.failed)} collections_and_playlists={put_back}")
+    finish_run(db, run_id, "error" if result.failed or server_failed else "ok",
+               api_calls=put_back,
+               files_written=len(result.restored) + len(result.deleted))
+
+
 def _worker(context: AppContext, run_id: str, action: str,
             library: Optional[str], item_id: Optional[str],
             tier: int = 1, item_ids: Optional[List[str]] = None) -> None:
@@ -386,6 +455,8 @@ def _worker(context: AppContext, run_id: str, action: str,
             _do_collections(context, run_id, cfg)
         elif action == "unlock":
             _do_unlock(context, run_id, cfg, item_ids or [])
+        elif action == "undo":
+            _do_undo(context, run_id, (item_ids or [""])[0])
         else:
             raise ValueError(f"unknown action {action!r}")
     except Exception as exc:  # last-resort guard

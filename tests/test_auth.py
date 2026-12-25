@@ -228,3 +228,25 @@ def test_two_installs_on_one_host_keep_their_own_session(auth_ctx):
         assert a.get("/api/config").status_code == 200
         assert a.post("/api/auth/logout").status_code == 200
         assert a.get("/api/config").status_code == 401
+
+
+def test_a_name_outside_ascii_can_log_in(auth_client):
+    auth_client.post("/api/auth/setup", json={"password": "s3cretpw"})
+    login = lambda name: auth_client.post(  # noqa: E731
+        "/api/auth/login", json={"username": name, "password": "s3cretpw"}).status_code
+    assert login("bjørn") == 401
+    assert login("admin") == 200
+    assert auth_client.post("/api/auth/account", json={
+        "current_password": "s3cretpw", "new_username": "bjørn"}).status_code == 200
+    assert login("bjørn") == 200
+
+
+def test_a_password_longer_than_bcrypt_reads_is_refused(auth_client):
+    # 40 characters, 80 bytes.
+    assert auth_client.post("/api/auth/setup", json={"password": "ø" * 40}).status_code == 400
+    auth_client.post("/api/auth/setup", json={"password": "s3cretpw"})
+    auth_client.post("/api/auth/login", json={"password": "s3cretpw"})
+    assert auth_client.post("/api/auth/account", json={
+        "current_password": "s3cretpw", "new_password": "x" * 73}).status_code == 400
+    assert auth_client.post("/api/auth/account", json={
+        "current_password": "s3cretpw", "new_password": "x" * 72}).status_code == 200

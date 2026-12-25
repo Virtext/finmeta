@@ -7,10 +7,11 @@ in ``config/cache.db`` (path injectable for tests).
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
 import httpx
 
+from finmeta import retry
 from finmeta.sources.cache import SqliteCache, cache_key
 from finmeta.sources.candidate import Candidate
 from finmeta.sources.ranking import rank_candidates
@@ -61,6 +62,8 @@ def cached_details(cache: SqliteCache, kind: str, tmdb_id,
 
 
 class TmdbClient:
+    alert_sink = None  # set by AppContext, see JellyfinClient.alert_sink
+
     def __init__(
         self,
         api_key: str,
@@ -81,7 +84,7 @@ class TmdbClient:
         self.detail_ttl = detail_ttl
         self.image_ttl = image_ttl
         self.limiter = RateLimiter(min_interval)
-        self._http = http_client if http_client is not None else httpx.Client()
+        self._http = http_client if http_client is not None else httpx.Client(timeout=30.0)
         self._owns_http = http_client is None
         self._cache = cache
         if self._cache is None and cache_path is not None:
@@ -89,7 +92,9 @@ class TmdbClient:
         self._http_calls = 0
 
     # -- low-level GET with cache ------------------------------------------
-    def _get(self, path: str, params: Optional[dict], ttl: float) -> dict:
+    def _get(self, path: str, params: Optional[dict], ttl: float,
+             slim: Optional[Callable[[dict], dict]] = None) -> dict:
+        """``slim`` cuts the answer down before it is cached and returned."""
         clean = _clean(params)
         key = cache_key(path, clean)
         if self._cache is not None:
@@ -98,14 +103,17 @@ class TmdbClient:
                 return hit
         self.limiter.wait()
         self._http_calls += 1
-        resp = self._http.get(self.base_url + path, params={**clean, "api_key": self.api_key})
+        resp = retry.read(lambda: self._http.get(
+            self.base_url + path, params={**clean, "api_key": self.api_key}))
         if resp.status_code == 401:
             from finmeta.engine import alerts  # lazy: finmeta.engine imports this module
             alerts.record("key_rejected", "key_rejected:tmdb", "TMDb rejected the API key",
-                          link="#/settings")
+                          link="#/settings", sink=self.alert_sink)
         if resp.status_code != 200:
             raise TmdbError(f"TMDb GET {path} -> HTTP {resp.status_code}")
         data: dict = resp.json()
+        if slim is not None:
+            data = slim(data)
         if self._cache is not None:
             self._cache.set(key, data, ttl)
         return data
@@ -124,6 +132,24 @@ class TmdbClient:
         already in the library instead of discovering across all of TMDb."""
         data = self._get(f"/movie/{tmdb_id}/keywords", None, self.detail_ttl)
         return data.get("keywords") or []
+
+    def people(self, media_type: str, tmdb_id) -> Dict[str, List[str]]:
+        """Names of a title's ``cast`` and ``directors``. Only names are cached:
+        a full credits answer can be 200 KB."""
+        path = (f"/movie/{tmdb_id}/credits" if media_type == "movie"
+                else f"/tv/{tmdb_id}/aggregate_credits")
+
+        def slim(data: dict) -> dict:
+            crew = data.get("crew") or []
+            return {"cast": [c["name"] for c in data.get("cast") or [] if c.get("name")],
+                    "directors": [c["name"] for c in crew if c.get("name") and (
+                        c.get("job") == "Director"
+                        or any(j.get("job") == "Director" for j in c.get("jobs") or []))]}
+        return self._get(path, None, self.detail_ttl, slim)
+
+    def collection_details(self, collection_id, language: Optional[str] = None) -> dict:
+        """A film series: ``parts`` lists every film in it."""
+        return self._get(f"/collection/{collection_id}", {"language": language}, self.detail_ttl)
 
     def company_details(self, company_id) -> dict:
         """Production company (name, ``logo_path``) -- studio collection posters."""

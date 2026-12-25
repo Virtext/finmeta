@@ -18,7 +18,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from finmeta.config.models import Config, MovieLibrary, TvLibrary
 from finmeta.engine.jobs import (
@@ -34,7 +34,8 @@ from finmeta.engine.net import fetch_bytes
 from finmeta.engine.overlay import OVERLAID_KINDS, prune_overlay_cache, read_overlay_cache
 from finmeta.engine.plan import ApiAction, FileWrite, ItemPlan, WritePlan
 from finmeta.engine.runs import (
-    DEFAULT_CONFIG_DIR, Manifest, RunFile, backup, prune_runs_dir, record,
+    DEFAULT_CONFIG_DIR, Manifest, RunFile, backup, load_effects, prune_runs_dir, record, record_effects,
+    record_file,
 )
 from finmeta.jellyfin_client.client import JellyfinClient
 from finmeta.sources.tmdb import TmdbClient
@@ -95,10 +96,12 @@ def _nfo_bytes(item: ItemPlan, cfg: Config, tmdb: TmdbClient, config_dir=None) -
     fields = (lib.metadata.fields if lib else None) or _default
     if item.media_type == "movie":
         details = tmdb.movie_details(item.tmdb_id, language=language)
-        return movie_nfo(details, item.tmdb_id, fields, locked=_field_locks(item.item_id, config_dir))
+        return movie_nfo(details, item.tmdb_id, fields, locked=_field_locks(item.item_id, config_dir),
+                         countries=cfg.age_rating_countries)
     else:
         details = tmdb.tv_details(item.tmdb_id, language=language)
-        return tvshow_nfo(details, item.tmdb_id, fields, locked=_field_locks(item.item_id, config_dir))
+        return tvshow_nfo(details, item.tmdb_id, fields, locked=_field_locks(item.item_id, config_dir),
+                         countries=cfg.age_rating_countries)
 
 
 def _fetch_content(
@@ -209,7 +212,7 @@ def _maybe_lock_artwork(fw: FileWrite, item_id: str, config_dir: Path,
 # -- API actions (idempotent) -------------------------------------------------
 
 class CollectionNotManaged(Exception):
-    """A same-named Jellyfin collection exists that Finmeta did not create (N3)."""
+    """A same-named collection or playlist exists that Finmeta did not create (N3)."""
 
 
 def _remember(created: object, managed: Set[str]) -> None:
@@ -281,13 +284,65 @@ def _ensure_collection_posters(actions: Sequence[ApiAction], jf: JellyfinClient,
     return len(uploaded), warnings  # uploads; the re-listing is not counted
 
 
-def _apply_api_action(action: ApiAction, jf: JellyfinClient, managed: Set[str]) -> int:
+def _apply_playlist(action: ApiAction, jf: JellyfinClient, managed: Set[str],
+                    note: Callable[[Optional[List[str]], Optional[List[str]]], None]) -> int:
+    """Make the user's playlist hold ``add_ids`` in that order. "sync" removes
+    everything else and deletes an empty playlist; "create" only adds."""
+    uid = next((i for n, i in jf.get_users().items()
+                if n.lower() == (action.user or "").lower()), None)
+    if uid is None:
+        raise ValueError(f"the media server has no user {action.user!r}")
+    found = jf.get_playlist_by_name(action.name, uid)
+    if found is not None and found.id not in managed:
+        raise CollectionNotManaged(
+            f"playlist {action.name!r} of {action.user} exists on the media server but was not "
+            "created by Finmeta -- left untouched (rename or delete it there to let Finmeta build it)")
+    entries = jf.get_playlist_items(found.id, uid) if found else []
+    current = [i for _, i in entries]
+    target = list(dict.fromkeys(action.add_ids if action.action == "sync"
+                                else current + action.add_ids))
+    if target == current:
+        return 0
+    note(current if found else None, target or None)
+    if found is None:
+        _remember(jf.create_playlist(action.name, target, user_id=uid), managed)
+        return 1
+    if not target:
+        jf.delete_playlist(found.id, uid)
+        managed.discard(found.id)
+        return 1
+    calls = 0
+    kept = [i for i in current if i in set(target)]
+    if kept != target[:len(kept)]:
+        kept = []  # out of order or duplicated: fill it again
+    drop = [e for e, i in entries if i not in set(kept)]
+    if drop:
+        jf.remove_from_playlist(found.id, drop)
+        calls += 1
+    if target[len(kept):]:
+        jf.add_to_playlist(found.id, target[len(kept):], user_id=uid)
+        calls += 1
+    return calls
+
+
+def _apply_api_action(action: ApiAction, jf: JellyfinClient, managed: Set[str],
+                      effects: Optional[List[dict]] = None) -> int:
     """Execute one ApiAction idempotently. Returns the number of API calls made.
 
     ``managed`` holds the ids of collections Finmeta owns (see
     engine.managed_collections); it is updated in place on create/delete. A
     same-named collection NOT in it is never modified (CollectionNotManaged).
+
+    ``effects`` gets one entry per real change, for undo: the members before and
+    after (None = did not exist). Noted before the change is made, so a change
+    that fails half-way is seen as "changed since" and left alone by undo.
     """
+    def note(before: Optional[Iterable[str]], after: Optional[Iterable[str]]) -> None:
+        if effects is not None:
+            effects.append({"kind": action.kind, "name": action.name, "user": action.user,
+                            "before": None if before is None else list(before),
+                            "after": None if after is None else list(after)})
+
     calls = 0
     if action.kind == "collection":
         found = jf.get_collection_by_name(action.name)
@@ -305,10 +360,13 @@ def _apply_api_action(action: ApiAction, jf: JellyfinClient, managed: Set[str]) 
         wanted = set(action.add_ids)
         if existing is None:
             if wanted:
+                note(None, action.add_ids)
                 _remember(jf.create_collection(action.name, action.add_ids), managed)
                 calls += 1
         else:
             if not wanted:
+                if effects is not None:
+                    note([it.id for it in jf.get_items(parent_id=existing.id, recursive=False)], None)
                 jf.delete_collection(existing.id)
                 managed.discard(existing.id)
                 calls += 1
@@ -316,6 +374,8 @@ def _apply_api_action(action: ApiAction, jf: JellyfinClient, managed: Set[str]) 
                 current = {it.id for it in jf.get_items(parent_id=existing.id, recursive=False)}
                 remove_ids = current - wanted
                 add_ids = wanted - current
+                if remove_ids or add_ids:
+                    note(current, wanted)
                 if remove_ids:
                     jf.remove_from_collection(existing.id, list(remove_ids))
                     calls += 1
@@ -326,30 +386,23 @@ def _apply_api_action(action: ApiAction, jf: JellyfinClient, managed: Set[str]) 
         existing = found
         if existing is None and action.action == "create":
             if action.add_ids:
+                note(None, action.add_ids)
                 _remember(jf.create_collection(action.name, action.add_ids), managed)
                 calls += 1
         elif existing is not None:
             cid = existing.id
+            current = {it.id for it in jf.get_items(parent_id=cid, recursive=False)}
+            add = [i for i in action.add_ids if i not in current]
+            if add or current & set(action.remove_ids):
+                note(current, (current - set(action.remove_ids)) | set(add))
             if action.remove_ids:
                 jf.remove_from_collection(cid, action.remove_ids)
                 calls += 1
-            if action.add_ids:
-                jf.add_to_collection(cid, action.add_ids)
+            if add:
+                jf.add_to_collection(cid, add)
                 calls += 1
     elif action.kind == "playlist":
-        existing = jf.get_playlist_by_name(action.name)
-        if existing is None and action.action == "create":
-            if action.add_ids:
-                jf.create_playlist(action.name, action.add_ids)
-                calls += 1
-        elif existing is not None:
-            pid = existing.id
-            if action.remove_ids:
-                jf.remove_from_playlist(pid, action.remove_ids)
-                calls += 1
-            if action.add_ids:
-                jf.add_to_playlist(pid, action.add_ids)
-                calls += 1
+        calls = _apply_playlist(action, jf, managed, note)
     return calls
 
 
@@ -364,6 +417,77 @@ def reread_movie_nfo(jf: JellyfinClient, item_id: str, *, refresh: bool = True) 
     jf.unlock_item(item_id)
     if refresh:
         jf.refresh_item(item_id, image_refresh_mode="Default")
+
+
+def _reread_item(item: ItemPlan, fw: FileWrite) -> Optional[str]:
+    """The item that must re-read ``fw`` (same rule as the refresh step in apply_plan)."""
+    if fw.meta.get("refresh_item_id"):
+        return fw.meta["refresh_item_id"]
+    if fw.kind in ("poster", "backdrop", "logo", "landscape", "theme_song") or (
+            fw.kind == "metadata" and item.media_type == "movie"):
+        return item.item_id
+    return None
+
+
+def reread_after_undo(jf: JellyfinClient, changed: Sequence[RunFile]) -> List[str]:
+    """Make the media server read undone files again. Returns one line per failure."""
+    nfo = dict.fromkeys(f.item_id for f in changed if f.item_id and f.kind == "metadata")
+    other = dict.fromkeys(f.item_id for f in changed if f.item_id and f.kind != "metadata")
+    failures = []
+    for iid in {**other, **nfo}:
+        try:
+            if iid in nfo:
+                reread_movie_nfo(jf, iid, refresh=iid not in other)
+            if iid in other:
+                jf.refresh_item(iid)
+        except Exception as exc:
+            failures.append(f"{iid}: {exc}")
+    return failures
+
+
+def undo_effects(run_id: str, jf: JellyfinClient, config_dir: Path) -> Tuple[int, List[Tuple[str, str]]]:
+    """Put back the collections and playlists a run changed. Returns how many
+    were put back, and (log level, line) for the ones that were not.
+
+    One that no longer looks the way the run left it is left alone, like a file."""
+    done, notes = 0, []
+    managed = managed_collections.load(config_dir)
+    start = set(managed)
+    for e in reversed(load_effects(run_id, config_dir=config_dir)):
+        kind, name, before, after = e["kind"], e["name"], e["before"], e["after"]
+        what = f"{kind} {name!r}"
+        try:
+            current = _members(jf, kind, name, e.get("user"))
+            if _same(kind, current, before):
+                continue  # undone already
+            if not _same(kind, current, after):
+                notes.append(("warn", f"left alone, changed since the run: {what}"))
+                continue
+            _apply_api_action(ApiAction(action="sync", kind=kind, name=name, user=e.get("user"),
+                                        add_ids=before or []), jf, managed)
+            done += 1
+        except CollectionNotManaged as exc:
+            notes.append(("warn", str(exc)))
+        except Exception as exc:
+            notes.append(("error", f"could not undo {what}: {exc}"))
+    if managed != start:
+        managed_collections.update(config_dir, add=managed - start, remove=start - managed)
+    return done, notes
+
+
+def _members(jf: JellyfinClient, kind: str, name: str, user: Optional[str]) -> Optional[List[str]]:
+    if kind == "playlist":
+        uid = next((i for n, i in jf.get_users().items() if n.lower() == (user or "").lower()), None)
+        found = jf.get_playlist_by_name(name, uid) if uid else None
+        return [i for _, i in jf.get_playlist_items(found.id, uid)] if found else None
+    found = jf.get_collection_by_name(name)
+    return [it.id for it in jf.get_items(parent_id=found.id, recursive=False)] if found else None
+
+
+def _same(kind: str, a: Optional[List[str]], b: Optional[List[str]]) -> bool:
+    if a is None or b is None:
+        return a is b
+    return a == b if kind == "playlist" else set(a) == set(b)
 
 
 # -- poll for refresh -------------------------------------------------------
@@ -571,11 +695,12 @@ def apply_plan(
                 kind=fw.kind,
                 base_ref=(fw.meta or {}).get("lock_ref"),
                 base_sha256=(fw.meta or {}).get("lock_sha256"),
+                item_id=_reread_item(item, fw),
             ))
-            # Audit B2: persist the manifest after EVERY write, so an
-            # interrupted run (restart, OOM kill, stop) still leaves a manifest
-            # naming its backups and `finmeta undo` can restore what was done.
-            record(manifest, config_dir=config_dir, durable=False)
+            # Audit B2: note EVERY write as it is done, so an interrupted run
+            # (restart, OOM kill, stop) still names its backups and
+            # `finmeta undo` can restore what was done.
+            record_file(run_id, manifest.files[-1], config_dir=config_dir)
             result.files_written += 1
             item_log_entries.append(
                 (_utcnow(), "info", f"wrote {status} {fw.kind} {target}"))
@@ -584,14 +709,21 @@ def apply_plan(
         log_many(db_path, run_id, item_log_entries)
 
     # -- 3: API actions -----------------------------------------------------
+    # Every file is written, so other servers may rely on the list from here on.
+    record(manifest, config_dir=config_dir, durable=False)
     managed = managed_collections.load(config_dir) if plan.api_actions else set()
+    effects: List[dict] = []
     for action in plan.api_actions:
         before = set(managed)
+        noted = len(effects)
         try:
-            n = _apply_api_action(action, jf, managed)
+            try:
+                n = _apply_api_action(action, jf, managed, effects)
+            finally:  # also when it failed half-way
+                if len(effects) != noted:
+                    record_effects(run_id, effects, config_dir=config_dir)
             result.api_calls += n
             manifest.api_actions.append(action.model_dump())
-            record(manifest, config_dir=config_dir)  # keep the manifest complete (B2)
             log(db_path, run_id, "info",
                 f"api {action.action} {action.kind} {action.name!r} calls={n}")
         except CollectionNotManaged as exc:

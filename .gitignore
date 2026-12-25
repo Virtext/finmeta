@@ -26,6 +26,8 @@ config/jobs.db
 config/jobs.db-wal
 config/jobs.db-shm
 config/overrides.db
+config/servers/
+config/servers-removed/
 config/overrides.db-wal
 config/overrides.db-shm
 config/secrets.yml

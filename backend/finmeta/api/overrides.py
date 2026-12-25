@@ -29,6 +29,7 @@ _EXPORT_TABLES = {
     "artwork_locks": ("item_id", "kind"),
     "field_locks": ("item_id", "field"),
     "item_keys": ("item_id",),
+    "id_fixes": ("item_id", "tmdb_id"),
 }
 
 #: Tables holding per-item state, moved to the stable key by ``register``:
@@ -172,6 +173,15 @@ class OverrideStore:
                     PRIMARY KEY (item_id, kind)
                 )"""
             )
+            # 2.8: the right TMDb id for a title the server has wrong. Under the raw
+            # server id: the stable key is made from the TMDb id this corrects.
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS id_fixes (
+                    item_id   TEXT PRIMARY KEY,
+                    server_id TEXT NOT NULL,
+                    tmdb_id   TEXT NOT NULL
+                )"""
+            )
             # Server item id -> stable key (see the class docstring).
             conn.execute(
                 """CREATE TABLE IF NOT EXISTS item_keys (
@@ -206,6 +216,21 @@ class OverrideStore:
                          (item_id, key))
             _move_to_key(conn, item_id, key, raw_wins=True)
         return key
+
+    # -- corrected matches ------------------------------------------------------
+    def id_fixes(self) -> Dict[str, Tuple[str, str]]:
+        """``{item id: (the server's wrong TMDb id or "", the right one)}``."""
+        with self._conn() as conn:
+            return {r["item_id"]: (r["server_id"], r["tmdb_id"])
+                    for r in conn.execute("SELECT * FROM id_fixes")}
+
+    def set_id_fix(self, item_id: str, server_id: str, tmdb_id: Optional[str]) -> None:
+        """Remember the right id for a title; ``None``, or the server's own id, forgets it."""
+        with self._conn() as conn:
+            conn.execute("DELETE FROM id_fixes WHERE item_id=?", (item_id,))
+            if tmdb_id and tmdb_id != server_id:
+                conn.execute("INSERT INTO id_fixes (item_id, server_id, tmdb_id) VALUES (?,?,?)",
+                             (item_id, server_id, tmdb_id))
 
     def set(self, item_id: str, kind: str, ref: str, source: Optional[str] = None) -> None:
         item_id = self.key_for(item_id)

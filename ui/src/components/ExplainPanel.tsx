@@ -50,7 +50,8 @@ export default function ExplainPanel({ plan }: { plan: PlanResp }) {
               <td className="meta-kind">Match</td>
               <td>
                 {ip.tmdb_id
-                  ? <>TMDb #{ip.tmdb_id}, {ip.matched_by === 'provider_id'
+                  ? <>TMDb #{ip.tmdb_id}, {ip.matched_by === 'manual' ? 'picked by you with Fix match'
+                    : ip.matched_by === 'provider_id'
                     ? "from the server's own TMDb/IMDb id"
                     : 'by title and year (no provider id on the server)'}</>
                   : 'Not matched to TMDb.'}

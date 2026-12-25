@@ -2,12 +2,12 @@ import { useEffect, useState } from 'react';
 import { getFieldLocks, lockField, unlockField } from '../api';
 import type { FieldValue } from '../api';
 
-const LABELS: Record<string, string> = {
+export const LABELS: Record<string, string> = {
   title: 'Title', originaltitle: 'Original title', genres: 'Genres', plot: 'Overview',
   premiered: 'Premiere date', mpaa: 'Age rating',
 };
 
-const show = (v: FieldValue | undefined): string =>
+export const show = (v: FieldValue | undefined): string =>
   v == null ? '—' : Array.isArray(v) ? v.join(', ') : v;
 
 /**

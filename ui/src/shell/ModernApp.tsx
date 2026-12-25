@@ -13,6 +13,7 @@ import { OverlaysPage } from './OverlaysPage';
 import { ProfilesPage } from './ProfilesPage';
 import { PacksPage } from './PacksPage';
 import { AutomationPage } from './AutomationPage';
+import { AssistantPage } from './AssistantPage';
 import { CollectionsPage } from './CollectionsPage';
 import { SettingsShell } from './SettingsShell';
 import { ActivityShell } from './ActivityShell';
@@ -33,6 +34,7 @@ const TITLES: Record<string, string> = {
   profiles: 'Profiles',
   packs: 'Packs',
   collections: 'Collections',
+  assistant: 'Assistant',
   automation: 'Automation',
   activity: 'Activity',
   health: 'Health',
@@ -102,12 +104,12 @@ function ModernShell(): React.ReactElement {
           activeRunLabel={activeRunLabel}
           theme={theme}
           onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-          onLogout={() => { logout().catch(() => {}); window.location.reload(); }}
+          onLogout={() => { logout().catch(() => {}).finally(() => window.location.reload()); }}
           onOpenSearch={() => setSearchOpen(true)}
           onOpenNav={() => setNavOpen(true)}
         />
         <CommandPalette open={searchOpen} onClose={() => setSearchOpen(false)} />
-        <div className="fm-content">
+        <main className="fm-content">
           {section === 'overview' && <OverviewPage />}
           {section === 'library' && <LibraryPage path={path} dryRun={dryRun ?? true} />}
           {section === 'artwork' && <ArtworkPage dryRun={dryRun ?? true} />}
@@ -115,6 +117,7 @@ function ModernShell(): React.ReactElement {
           {section === 'profiles' && <ProfilesPage />}
           {section === 'packs' && <PacksPage />}
           {section === 'collections' && <CollectionsPage />}
+          {section === 'assistant' && <AssistantPage />}
           {section === 'automation' && <AutomationPage />}
           {section === 'settings' && <SettingsShell />}
           {section === 'activity' && <ActivityShell />}
@@ -123,7 +126,7 @@ function ModernShell(): React.ReactElement {
           {section === 'whats-new' && <WhatsNewPage />}
           {section === 'account' && <AccountPage onBack={() => navigate('/overview')} />}
           {section === 'backup' && <BackupPage onBack={() => navigate('/overview')} />}
-        </div>
+        </main>
       </div>
     </div>
   );

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Icon, IconName } from '../ui';
 import { navigate } from './router';
-import { getLatestScan, getWhatsNew } from '../api';
+import { getLatestScan, getWhatsNew, getServers, type ServerRow } from '../api';
 import { SEEN_EVENT, readSeen } from './WhatsNewPage';
 import { useServerCaps } from '../serverCaps';
 import { GROUP_LABELS, GROUP_ORDER } from '../components/HealthPage';
@@ -19,6 +19,7 @@ const NAV: NavItem[] = [
   { id: 'profiles', label: 'Profiles', icon: 'profiles', path: '/profiles' },
   { id: 'packs', label: 'Packs', icon: 'packs', path: '/packs' },
   { id: 'collections', label: 'Collections', icon: 'collections', path: '/collections' },
+  { id: 'assistant', label: 'Assistant', icon: 'assistant', path: '/assistant' },
   { id: 'automation', label: 'Automation', icon: 'automation', path: '/automation' },
   { id: 'activity', label: 'Activity', icon: 'activity', path: '/activity' },
   // 2026-11-10: every scan group needed a modern destination, not just
@@ -75,6 +76,26 @@ function useWhatsNew(): { current: string; summary: string; dot: boolean } | nul
   return info && { ...info, dot: info.current !== seen };
 }
 
+/** Which media server is shown; hidden while there is only one. Switching loads
+ *  the other server's address, so nothing from this one stays on screen. */
+function ServerSwitch(): React.ReactElement | null {
+  const [info, setInfo] = useState<{ current: string; servers: ServerRow[] } | null>(null);
+  useEffect(() => {
+    const load = () => { getServers().then(setInfo).catch(() => {}); };
+    load();
+    window.addEventListener('fm-servers', load);
+    return () => window.removeEventListener('fm-servers', load);
+  }, []);
+  const open = info?.servers.filter((s) => s.path) ?? [];
+  if (!info || open.length < 2) return null;
+  return (
+    <div className="fm-select-wrap fm-sidebar__server"><select className="fm-select" aria-label="Media server" value={info.current}
+            onChange={(e) => { window.location.href = `${open.find((s) => s.id === e.target.value)!.path}#/overview`; }}>
+      {open.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+    </select></div>
+  );
+}
+
 export function Sidebar({ activePath, mobileOpen, onMobileClose }: SidebarProps): React.ReactElement {
   const activeTop = '/' + activePath.split('/')[1];
   const caps = useServerCaps();
@@ -93,6 +114,7 @@ export function Sidebar({ activePath, mobileOpen, onMobileClose }: SidebarProps)
           <img src="/finmeta-icon.svg" alt="" className="fm-sidebar__mark" />
           <span className="fm-sidebar__name">Finmeta</span>
         </button>
+        <ServerSwitch />
         <nav>
           {nav.map((item) => (
             <React.Fragment key={item.id}>

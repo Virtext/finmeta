@@ -29,9 +29,10 @@ def set_sink(db_path: Path | None, redact: Callable[[str], str] | None = None) -
         _log.warning("alerts init failed", exc_info=True)
 
 
-def record(kind: str, key: str, title: str, detail: str = "", link: str | None = None) -> None:
-    """Best-effort add() to the sink; never raises, no-op without a sink."""
-    sink = _sink
+def record(kind: str, key: str, title: str, detail: str = "", link: str | None = None,
+           sink: tuple[Path, Callable[[str], str] | None] | None = None) -> None:
+    """Best-effort add() to ``sink`` (default: the first server's); never raises, no-op without one."""
+    sink = sink or _sink
     if sink is None:
         return None
     try:

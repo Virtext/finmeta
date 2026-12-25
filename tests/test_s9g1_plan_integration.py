@@ -328,3 +328,18 @@ class TestStatusCollections:
         items = [_plan_item("tvshow", "ended", "s1")]
         actions = _build_api_actions(cfg, items, tmdb=MagicMock(), language="en")
         assert actions[0].name == "📺 All Done"
+
+    def test_a_show_that_changed_status_leaves_the_old_collection(self):
+        from finmeta.config.models import StatusOverlayConfig
+        from finmeta.engine.plan_builder import _build_api_actions
+        cfg = Config(dry_run=True, server=ServerConfig(url="http://x:8096"),
+                     status_overlay=StatusOverlayConfig(create_collections=True))
+
+        def run(items, **kw):
+            return {a.name: (a.action, a.add_ids) for a in _build_api_actions(
+                cfg, items, tmdb=MagicMock(), language="en", managed_names={"Returning"}, **kw)}
+        ended = [_plan_item("tvshow", "ended", "s1")]
+        assert run(ended) == {"Returning": ("sync", []), "Ended": ("sync", ["s1"])}
+        # A Sonarr that did not answer must not empty anything.
+        assert run(ended, sonarr_complete=False) == {"Ended": ("create", ["s1"])}
+        assert run([_plan_item("tvshow", None, "s1")]) == {}

@@ -9,6 +9,8 @@ from __future__ import annotations
 import logging
 from typing import Dict, List, Optional
 
+import httpx
+
 from finmeta.sources.candidate import Candidate
 from finmeta.sources.tmdb import TmdbError
 
@@ -62,7 +64,12 @@ def _query_source(
             _record_warning(warnings, "tmdb", exc)
             return []
     if source_name == "fanart":
-        return source_obj.candidates_for(media_type, tmdb_id, [kind])  # type: ignore[union-attr]
+        try:
+            return source_obj.candidates_for(media_type, tmdb_id, [kind])  # type: ignore[union-attr]
+        except httpx.HTTPError as exc:
+            logger.warning("fanart candidates failed for %s/%s: %s", media_type, tmdb_id, exc)
+            _record_warning(warnings, "fanart", exc)
+            return []
     if source_name == "local":
         return source_obj.candidates_for(tmdb_id, [kind])  # type: ignore[union-attr]
     return []

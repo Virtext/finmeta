@@ -30,6 +30,51 @@
       "title": "ArtworkSelection",
       "type": "object"
     },
+    "AssistantConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Turn the assistant on.",
+          "help": "Off by default. When on, the Assistant page turns a sentence into a proposal for a collection, a playlist, a plan or a scan. It never changes anything: you accept or drop each proposal. What you write, the names of your libraries and the number of findings per health check are sent to the model server you choose here. Titles are only sent if you also turn on match suggestions. User names and full paths never are.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "model": {
+          "default": "",
+          "description": "Name of the model to use.",
+          "help": "The model name as the server knows it. The Assistant page can list the models once the address is saved. A model that is good at following instructions matters more than a large one.",
+          "title": "Model",
+          "type": "string"
+        },
+        "suggest_matches": {
+          "default": false,
+          "description": "Let the assistant look up titles, explain them and suggest corrections.",
+          "help": "Off by default. When on, you can ask the assistant about a film or show (why it shows up where it does, whether its data is right), and Health can let it judge the findings that have no plain fix: the right title for a wrong match, duplicates, low quality. For those titles the metadata, the library, what Health found, and the names of the file and its folder are sent to the model server. It only suggests: you accept each correction, and it cannot delete or move anything.",
+          "title": "Suggest Matches",
+          "type": "boolean"
+        },
+        "timeout": {
+          "default": 300.0,
+          "description": "Seconds to wait for an answer.",
+          "help": "How long Finmeta waits for the model, 5 to 600 seconds. A server on your own network that has to load the model first can need several minutes.",
+          "maximum": 600,
+          "minimum": 5,
+          "tier": "advanced",
+          "title": "Timeout",
+          "type": "number"
+        },
+        "url": {
+          "default": "",
+          "description": "Address of the model server, up to and including /v1.",
+          "help": "Any server with an OpenAI-style chat API, for example Ollama (`http://192.168.1.10:11434/v1`), llama.cpp, LM Studio, or a cloud service with its key: ChatGPT `https://api.openai.com/v1`, Gemini `https://generativelanguage.googleapis.com/v1beta/openai`, Claude `https://api.anthropic.com/v1`. A model on your own network keeps everything at home.",
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "title": "AssistantConfig",
+      "type": "object"
+    },
     "BackupConfig": {
       "additionalProperties": false,
       "description": "Backup bundle settings (SPEC_S11 \u00a7D5).\n\nA bundle holds configuration, library profiles and artwork decisions. It\nNEVER holds secrets, auth, caches or media -- that is a hard rule in\n`engine/backup_bundle.py`, not a setting.",
@@ -166,6 +211,40 @@
     "Filter": {
       "additionalProperties": false,
       "properties": {
+        "actors": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Restrict to titles with these actors (match any).",
+          "help": "Only include titles with any of these people in the cast, named as on TMDb (case-insensitive, whole name). Costs one extra TMDb request per title the first time; the answer is kept for a week. Empty = any cast.",
+          "title": "Actors"
+        },
+        "directors": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Restrict to these directors (match any).",
+          "help": "Only include titles by any of these directors, named as on TMDb (case-insensitive, whole name). For shows this also matches creators. Same extra lookup as `actors`. Empty = any director.",
+          "title": "Directors"
+        },
         "genres": {
           "anyOf": [
             {
@@ -194,8 +273,42 @@
           ],
           "default": null,
           "description": "Minimum rating threshold (0-10 scale).",
-          "help": "Only include items rated at least this high (on a 0-10 scale, matching the rating Finmeta computes). Empty = no minimum.",
+          "help": "Only include items with at least this TMDb rating (0-10). Empty = no minimum.",
           "title": "Min Rating"
+        },
+        "networks": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Restrict to these TV networks (match any).",
+          "help": "Only include shows from any of these networks or streaming services, named as on TMDb (case-insensitive, whole name). Movies have no network, so none match. Empty = any network.",
+          "title": "Networks"
+        },
+        "studios": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Restrict to these studios (match any).",
+          "help": "Only include items made by any of these production companies, named as on TMDb (case-insensitive, whole name). Empty = any studio.",
+          "title": "Studios"
         },
         "year_from": {
           "anyOf": [
@@ -235,7 +348,7 @@
         "filter": {
           "$ref": "#/$defs/Filter",
           "description": "Filter that defines membership.",
-          "help": "The filter (year range, min rating, genres) that selects which library items belong to this collection. Required for `filter` collections."
+          "help": "The rules that select which library items belong to this collection. Required for `filter` collections."
         },
         "library": {
           "description": "Library this collection is built from.",
@@ -315,7 +428,7 @@
           ],
           "default": null,
           "description": "Optional filter applied to the library items.",
-          "help": "Optional constraints (year range, min rating, genres) applied on top of the library. Required for `filter`-type collections; ignored for `tmdb_collection`."
+          "help": "Optional constraints (years, rating, genres, studios, networks, actors, directors) applied on top of the library. Required for `filter`-type collections; ignored for `tmdb_collection`."
         },
         "library": {
           "description": "Library this collection is built from.",
@@ -908,11 +1021,11 @@
           ],
           "default": null,
           "description": "Optional filter selecting playlist items.",
-          "help": "Optional constraints (year range, min rating, genres) selecting which items fill the playlist. Empty = all items in the library."
+          "help": "Optional rules, the same as for collections, selecting which items fill the playlist. Empty = all items in the library."
         },
         "library": {
           "description": "Library the playlist is built from.",
-          "help": "The library (key from `libraries`) whose items fill the playlist. Must reference a configured library.",
+          "help": "The movie library (key from `libraries`) whose items fill the playlist. TV libraries are skipped: the server would add every episode of a show.",
           "title": "Library",
           "type": "string"
         },
@@ -938,7 +1051,7 @@
         },
         "user": {
           "description": "Jellyfin username the playlist is created for.",
-          "help": "The Jellyfin user the playlist is created under. Must exist in Jellyfin. Used for user-scoped playlists.",
+          "help": "The user on the media server who owns the playlist and sees it. The name must exist there.",
           "title": "User",
           "type": "string"
         }
@@ -1205,6 +1318,21 @@
           "tier": "advanced",
           "title": "Base Path"
         },
+        "name": {
+          "anyOf": [
+            {
+              "maxLength": 40,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Name shown in Finmeta when you have several servers.",
+          "help": "What this server is called in the server menu, e.g. `Living room`. Empty = the server type. Easiest to change under Settings, Servers.",
+          "title": "Name"
+        },
         "silo_api_url": {
           "anyOf": [
             {
@@ -1383,7 +1511,7 @@
           ],
           "default": null,
           "description": "Optional filter applied to the library items.",
-          "help": "Optional constraints (year range, min rating, genres) applied on top of the library. Required for `filter`-type collections; ignored for `tmdb_collection`."
+          "help": "Optional constraints (years, rating, genres, studios, networks, actors, directors) applied on top of the library. Required for `filter`-type collections; ignored for `tmdb_collection`."
         },
         "library": {
           "description": "Library this collection is built from.",
@@ -1393,8 +1521,8 @@
         },
         "min_items": {
           "default": 2,
-          "description": "Minimum matched items before the collection is created.",
-          "help": "Only create the collection if at least this many library items match it. Default 2 (avoids near-empty collections).",
+          "description": "Not used (no effect).",
+          "help": "Not used: `tmdb_collection` entries are never built.",
           "title": "Min Items",
           "type": "integer"
         },
@@ -1407,7 +1535,7 @@
         "type": {
           "const": "tmdb_collection",
           "description": "Collection type discriminator (TMDb collection).",
-          "help": "Fixed value `tmdb_collection`. Builds a Jellyfin collection from a TMDb collection (films that share a TMDb collection id). Needs at least `min_items` matches.",
+          "help": "Not supported: Finmeta never builds this type. It is only accepted so older config files still load. For film series, use the Franchise collections preset instead.",
           "title": "Type",
           "type": "string"
         }
@@ -1648,6 +1776,16 @@
   },
   "additionalProperties": false,
   "properties": {
+    "age_rating_countries": {
+      "description": "Countries whose age rating is used first.",
+      "help": "Two-letter country codes in the order you want, for example `NO, SE, DE`. Finmeta writes the age rating of the first of them that has one on TMDb, and otherwise goes on to the US, Britain and then any other country. Empty (default) starts with the US. Useful when films for adults show up for children: the US gives many older films `G`, allowed for all ages. A rating from another country than the US is written with its code, like `DE-12`. A change rewrites the metadata file of every title it affects on the next apply.",
+      "items": {
+        "type": "string"
+      },
+      "tier": "basic",
+      "title": "Age Rating Countries",
+      "type": "array"
+    },
     "artwork_language_fallback": {
       "description": "Ordered artwork language fallbacks (null = textless).",
       "help": "Languages to try for artwork, in order, after your main `language`. `null` means textless art. Default `[null]`: your language first, then textless. Example: `[en, null]` adds English before textless.",
@@ -1678,6 +1816,11 @@
       "tier": "expert",
       "title": "Artwork Write Method",
       "type": "string"
+    },
+    "assistant": {
+      "$ref": "#/$defs/AssistantConfig",
+      "description": "The assistant: a language model that proposes collections, playlists and runs.",
+      "help": "Connects Finmeta to a language model of your choice. Set it up on the Assistant page. Off by default. See AssistantConfig."
     },
     "backup": {
       "$ref": "#/$defs/BackupConfig",

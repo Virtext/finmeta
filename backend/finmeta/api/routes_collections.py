@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import threading
 from collections import OrderedDict
+from datetime import date
 from typing import Annotated, List, Literal, Optional, Tuple
 from urllib.parse import quote
 
@@ -24,6 +25,8 @@ from finmeta.engine.collection_presets import (
 )
 from finmeta.engine.net import fetch_bytes
 from finmeta.jellyfin_client.client import JellyfinError
+from finmeta.sources.cache import SqliteCache
+from finmeta.sources.tmdb import cached_details
 
 router = APIRouter(prefix="/api/collection-presets", tags=["collections"])
 
@@ -274,4 +277,70 @@ def set_managed(body: SetManaged, collection_id: str = _ID,
     return {"ok": True, "managed": body.managed}
 
 
-__all__ = ["router", "manage_router"]
+# -- film series: what the library has, and what each series consists of ------
+
+lists_router = APIRouter(prefix="/api", tags=["collections"])
+
+
+@lists_router.get("/franchises")
+def list_franchises(ctx: AppContext = Depends(get_ctx)) -> dict:
+    """Film series the managed movie libraries have at least one film of. From
+    TMDb answers earlier runs fetched, so it asks TMDb nothing; ``unknown``
+    counts films no recent run has looked up."""
+    cfg = ctx.config
+    cache = SqliteCache(ctx.config_dir / "cache.db")
+    owned = set()
+    jf = ctx.make_jellyfin()
+    try:
+        for name, lib in cfg.libraries.items():
+            jf_lib = jf.get_library(name) if lib.enabled and lib.type == "movies" else None
+            if jf_lib is not None:
+                owned |= {int(t) for it in jf.iter_items(
+                    parent_id=jf_lib.item_id, include_item_types=["Movie"], fields="ProviderIds")
+                    if (t := it.provider_ids.get("Tmdb") or "").isdigit()}
+    except JellyfinError as exc:
+        raise HTTPException(status_code=502, detail=f"{cfg.server.type} error: {exc}") from exc
+    finally:
+        jf.close()
+    series, unknown = {}, 0
+    for tid in sorted(owned):
+        details = cached_details(cache, "movie", tid, cfg.language)
+        if details is None:
+            unknown += 1
+            continue
+        coll = details.get("belongs_to_collection") or {}
+        if coll.get("id"):
+            series.setdefault(coll["id"], {"id": coll["id"], "name": coll.get("name") or "",
+                                           "owned": []})["owned"].append(tid)
+    return {"franchises": sorted(series.values(), key=lambda s: (-len(s["owned"]), s["name"].lower())),
+            "unknown": unknown}
+
+
+@lists_router.get("/franchises/{collection_id}")
+def franchise_films(collection_id: int, ctx: AppContext = Depends(get_ctx)) -> dict:
+    """Every film in one TMDb series, oldest first."""
+    try:
+        with ctx.make_tmdb() as tmdb:
+            parts = tmdb.collection_details(collection_id, language=ctx.config.language).get("parts")
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=ctx.redact(f"TMDb error: {exc}")) from exc
+    today = date.today().isoformat()
+    return {"films": sorted((
+        {"id": p["id"], "title": p.get("title") or "", "release_date": p.get("release_date") or "",
+         "released": "" < (p.get("release_date") or "") <= today} for p in parts or []),
+        key=lambda f: f["release_date"] or "9999")}
+
+
+@lists_router.get("/playlists/users")
+def playlist_users(ctx: AppContext = Depends(get_ctx)) -> dict:
+    """Names on the media server a playlist can be made for."""
+    jf = ctx.make_jellyfin()
+    try:
+        return {"users": sorted(jf.get_users(), key=str.lower)}
+    except JellyfinError as exc:
+        raise HTTPException(status_code=502, detail=f"{ctx.config.server.type} error: {exc}") from exc
+    finally:
+        jf.close()
+
+
+__all__ = ["router", "manage_router", "lists_router"]

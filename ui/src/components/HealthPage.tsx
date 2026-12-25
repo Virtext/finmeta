@@ -6,6 +6,7 @@ import {
 import type {
   FindingsResp, HelpResp, JobResp, LatestScanResp, LibraryView, ScanFinding, Severity,
 } from '../types';
+import HealthReview from './HealthReview';
 import HelpIcon from './HelpIcon';
 import DuplicateCompareView from './DuplicateCompare';
 import DuplicateTrash from './DuplicateTrash';
@@ -74,7 +75,7 @@ const CHECK_LABELS: Record<string, string> = {
 };
 
 /** Human label for a check code, falling back to the code itself. */
-function checkLabel(code: string): string {
+export function checkLabel(code: string): string {
   if (CHECK_LABELS[code]) return CHECK_LABELS[code];
   const parts = code.split('.');
   // "artwork.missing.poster" -> "Missing artwork (poster)"
@@ -102,7 +103,7 @@ function describe(f: ScanFinding): string {
     return `Jellyfin has a ${d.kind}, but there is no ${d.kind} file Finmeta owns (so it cannot overlay it).`;
   }
   if (f.check_code === 'metadata.no_provider_id') {
-    return 'No TMDb/IMDb/TVDb id, so Finmeta cannot look this item up at all — no artwork, no metadata, no overlays. Identify it in Jellyfin first.';
+    return 'No TMDb/IMDb/TVDb id, so Finmeta cannot look this item up at all — no artwork, no metadata, no overlays. Use Fix match, or identify it in Jellyfin.';
   }
   if (f.check_code === 'metadata.missing_overview') {
     return d.writes_nfo
@@ -116,7 +117,7 @@ function describe(f: ScanFinding): string {
     return `Empty: ${(d.fields || []).join(', ')}.`;
   }
   if (f.check_code === 'metadata.tmdb_unmatched') {
-    return `TMDb has no match — ${d.reason || 'no reason recorded'}. Set the right provider id on the item in Jellyfin; Finmeta never guesses.`;
+    return `TMDb has no match — ${d.reason || 'no reason recorded'}. Use Fix match, or identify it in Jellyfin; Finmeta never guesses.`;
   }
   if (f.check_code === 'metadata.locked_by_finmeta') {
     return d.note || 'Locked in Jellyfin by an older Finmeta tvshow.nfo.';
@@ -203,6 +204,19 @@ const FIX_LABELS: Record<string, string> = {
   external: '',
   none: '',
 };
+
+async function allOfCheck(scanId: string, code: string | null, severity: Severity | null, library: string | null) {
+  const all: ScanFinding[] = [];
+  for (let off = 0; ; off += 500) {
+    const r = await getFindings(scanId, {
+      check: code || undefined, severity: severity || undefined, library: library || undefined, limit: 500, offset: off,
+    });
+    all.push(...r.findings.filter((f) => !code?.includes('.') || f.check_code === code));
+    if (!r.has_more) return all;
+  }
+}
+
+const WRONG_MATCH = ['metadata.no_provider_id', 'metadata.tmdb_unmatched', 'metadata.year_mismatch'];
 
 export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork, group, onGroup }: Props) {
   const server = useServerInfo().name;
@@ -337,15 +351,7 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork, g
     setFixErr(null);
     setBusy(`select:${code}`);
     try {
-      const all: ScanFinding[] = [];
-      for (let off = 0; ; off += 500) {
-        const r = await getFindings(latest.scan.scan_id, {
-          check: code, severity: severityFilter || undefined, library: libFilter || undefined,
-          limit: 500, offset: off,
-        });
-        all.push(...r.findings.filter((f) => f.check_code === code));
-        if (!r.has_more) break;
-      }
+      const all = await allOfCheck(latest.scan.scan_id, code, severityFilter, libFilter);
       setSelected((prev) => {
         const next = new Map(prev);
         all.forEach((f) => (on ? next.set(f.id, f) : next.delete(f.id)));
@@ -357,6 +363,19 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork, g
       setBusy(null);
     }
   }, [latest, severityFilter, libFilter]);
+
+  // "Fix first": every open finding of that check in the whole scan.
+  const fixCheck = async (code: string, n: number) => {
+    if (!latest?.scan) return;
+    if (!window.confirm(`Fix ${n} finding${n === 1 ? '' : 's'}: ${srv(checkLabel(code))}?\n\nThis starts one run per title, one after the other.`)) return;
+    setFixErr(null); setBusy('fix');
+    try {
+      const all = await allOfCheck(latest.scan.scan_id, code, null, null);
+      await submitFix(all.filter((f) => fixable(f) && !f.fixed_at));
+    } catch (e) {
+      setFixErr((e as Error).message); setBusy(null);
+    }
+  };
 
   const toggleGroup = (code: string) => setCollapsed((prev) => {
     const next = new Set(prev);
@@ -446,6 +465,7 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork, g
   }, [latest, reload]);
 
   const counts = latest?.counts;
+  const health = latest?.health;
   const scan = latest?.scan || null;
   const selectedAll = useMemo(() => [...selected.values()], [selected]);
   const selectedFixable = useMemo(() => selectedAll.filter(fixable), [selectedAll, fixable]);
@@ -515,6 +535,44 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork, g
 
         {scan && (
           <>
+            {!group && health && (
+              <div className="health-score">
+                <div>
+                  <span className="health-score-n">{health.score}</span><span className="muted"> / 100</span>
+                  <HelpIcon help={helpFor('feature.scan.score')} />
+                  {health.previous !== null && (
+                    <div className="muted">
+                      {health.score === health.previous ? 'Same as the last scan'
+                        : `${health.score > health.previous ? 'Up' : 'Down'} from ${health.previous} in the last scan`}
+                    </div>
+                  )}
+                </div>
+                {health.first.length > 0 && (
+                  <div className="health-first">
+                    <strong>Fix this first</strong>
+                    <ol>
+                      {health.first.map((x) => (
+                        <li key={x.check}>
+                          <button className="link" onClick={() => pickGroup(x.check.split('.')[0])}>
+                            {srv(checkLabel(x.check))}
+                          </button>
+                          <span className="muted">
+                            {' '}{x.count} title{x.count === 1 ? '' : 's'}{x.points > 0 && `, costs ${x.points} points`}
+                          </span>
+                          {x.fixable > 0 && (
+                            <button className="btn" disabled={busy !== null || (dryRun && !x.check.startsWith('artwork.stale') && x.check !== 'metadata.locked_by_finmeta')}
+                                    title={dryRun ? 'dry_run is true — set it false in config to write files' : undefined}
+                                    onClick={() => void fixCheck(x.check, x.fixable)}>
+                              Fix {x.fixable}
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+              </div>
+            )}
             <div className="health-summary">
               <div className="health-scan-meta">
                 {!!latest?.ignored && (
@@ -615,6 +673,12 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork, g
             )}
 
             {(!group || group === "duplicates") && <DuplicateTrash />}
+            {scan.status !== 'running' && scan.finding_count > 0 && (
+              <HealthReview key={scan.scan_id} scanId={scan.scan_id} dryRun={dryRun}
+                load={async () => (selectedAll.length ? selectedAll
+                  : allOfCheck(scan.scan_id, groupFilter, severityFilter, libFilter))}
+                describe={(f) => srv(describe(f))} onOpen={onPickArtwork} onChanged={() => void reload()} />
+            )}
             {grouped.map(([code, rows]) => (
               <section className="health-group" key={code}>
                 <h3 onClick={() => toggleGroup(code)}>
@@ -709,6 +773,11 @@ export default function HealthPage({ libraries, dryRun, onBack, onPickArtwork, g
                               {/* Opens the manual picker; the button above is the
                                   automatic attempt and owns the "Try to upgrade" label. */}
                               Pick artwork…
+                            </button>
+                          )}
+                          {WRONG_MATCH.includes(f.check_code) && f.item_id && onPickArtwork && (
+                            <button className="btn" onClick={() => onPickArtwork(f.item_id!, f.item_name, f.library)}>
+                              Fix match…
                             </button>
                           )}
                           {f.fix_kind === 'external' && f.detail?.sonarr && (

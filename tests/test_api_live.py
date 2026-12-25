@@ -56,6 +56,7 @@ path_mappings:
 libraries:
   Movies:
     type: movies
+    enabled: true
     metadata:
       enabled: true
     artwork:
@@ -110,8 +111,9 @@ def test_api_single_item_plan(live_client, live_context):
     from jf_bootstrap_lib import BootstrapJellyfinClient
     creds = _creds()
     jf = BootstrapJellyfinClient(creds["url"], token=creds["api_key"])
-    # Get one movie item
-    items = jf.get_items_by_type("Movie")[:1]
+    # One movie from the library the test config manages: other libraries get no plan.
+    movies = next(lib for lib in jf.get_libraries() if lib.name == "Movies")
+    items = jf.get_items(parent_id=movies.item_id, include_item_types=["Movie"], limit=1)
     jf.close()
     assert items, "no movie items found on test server"
     item_id = items[0].id

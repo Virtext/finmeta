@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
+import { BASE,
   getSecrets, putSecret, deleteSecret, testService, testArrConfig, getHelp, detectPathMappings,
   getNotificationStatus, testNotification,
   getImageWriting, setImageWriting,
-  getConfig, putConfig, logout, getProviders, getRatingSources,
+  getConfig, getPreviousConfig, putConfig, undoConfig, logout, getProviders, getRatingSources,
   getJellyfinWebhookStatus, regenerateJellyfinWebhook, disableJellyfinWebhook,
 } from '../api';
 import type { ArrTestConfigBody, NotifyStatus, PathDetectRow } from '../api';
 import * as YAML from 'js-yaml';
 import { refreshServerInfo } from '../serverCaps';
+import ServersPage from '../shell/ServersPage';
 import HelpIcon from './HelpIcon';
 import type { RatingSourcesResp } from '../api';
 import type {
@@ -19,7 +20,7 @@ interface Props {
   onBack: () => void;
 }
 
-type Tab = 'general' | 'local' | 'external' | 'secrets' | 'ratings' | 'notifications' | 'advanced';
+type Tab = 'general' | 'servers' | 'local' | 'external' | 'secrets' | 'ratings' | 'notifications' | 'advanced';
 
 // SPEC_S13.md S13b item 1: cross-category search over GET /api/help's config
 // entries. help keys are dotted paths from help.py's iter_config_fields walk
@@ -32,10 +33,10 @@ type Tab = 'general' | 'local' | 'external' | 'secrets' | 'ratings' | 'notificat
 // YAML editor reaches every field, so it's a safe universal landing spot).
 const SEARCH_EXCLUDED_PREFIXES = new Set(['provider', 'feature', 'secret']);
 const TAB_FOR_SEGMENT: Record<string, Tab> = {
-  dry_run: 'general', language: 'general', artwork_language_fallback: 'general',
+  dry_run: 'general', language: 'general', age_rating_countries: 'general', artwork_language_fallback: 'general',
   artwork_selection: 'general', artwork_write_method: 'general',
   backup_retention_days: 'general', status_overlay: 'general', path_mappings: 'general',
-  server: 'local', media_apps: 'local',
+  server: 'servers', media_apps: 'local',
   sources: 'external',
   notifications: 'notifications',
 };
@@ -47,6 +48,7 @@ function tabForHelpKey(key: string): Tab {
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'general', label: 'General' },
+  { id: 'servers', label: 'Servers' },
   { id: 'local', label: 'Local services' },
   { id: 'external', label: 'External services' },
   { id: 'secrets', label: 'Secrets' },
@@ -756,6 +758,15 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
         onReset={rLanguage}
       />
       )}
+      {visible('age_rating_countries') && (
+      <ConfigField
+        label="age_rating_countries"
+        help={helpFor('age_rating_countries')}
+        value={(configParsed?.age_rating_countries ?? []).join(', ')}
+        placeholder="US first, e.g. NO, SE, DE"
+        onChange={(v) => void saveConfigPatch(['age_rating_countries'], v.toUpperCase().split(/[\s,]+/).filter(Boolean))}
+      />
+      )}
       {/* S9d4a: global artwork selection preset + top_n */}
       {visible('artwork_selection.preset') && (
       <div className="field-row">
@@ -809,8 +820,7 @@ function GeneralTab({ configParsed, secrets, helpFor, saveConfigPatch, resetHand
           deliberately a one-shot file, not a live browsable/searchable
           view, to avoid adding an always-on cost for something used rarely. */}
       <div className="field-row">
-        <label className="field-label">Download log</label>
-        <a className="btn" href="/api/logs/export">Download log</a>
+        <a className="btn" href={`${BASE}/api/logs/export`}>Download log</a>
       </div>
       {/* S9g1/K7a: TV show status (Sonarr) — recent-days window + optional per-status collections */}
       {visible('status_overlay.recent_days') && (
@@ -1025,7 +1035,7 @@ export default function SettingsPage({ onBack }: Props) {
 
   // SPEC_S13.md S13b item 2: "on, but its prerequisite is missing" warnings,
   // computed server-side (api/config_warnings.py) and refreshed after saves.
-  const [warnings, setWarnings] = useState<{ path: string; message: string }[]>([]);
+  const [warnings, setWarnings] = useState<{ path: string; message: string; off?: string[] }[]>([]);
   const refreshWarnings = useCallback(() => {
     getConfig().then((d) => setWarnings(d.warnings ?? [])).catch(() => {});
   }, []);
@@ -1041,6 +1051,11 @@ export default function SettingsPage({ onBack }: Props) {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+  // A rename on the Servers tab changes the config: a later save here must build on it.
+  useEffect(() => {
+    window.addEventListener('fm-servers', load);
+    return () => window.removeEventListener('fm-servers', load);
+  }, [load]);
 
   const saveSecret = async (name: string, value: string): Promise<boolean> => {
     try {
@@ -1124,6 +1139,28 @@ export default function SettingsPage({ onBack }: Props) {
     return run;
   };
 
+  const undoLastChange = async () => {
+    setConfigErr(null);
+    try {
+      await saveQueue.current;
+      const [now, prev] = await Promise.all([getConfig(), getPreviousConfig()]);
+      const diff = prev.parsed ? diffConfigs(now.parsed, prev.parsed) : [];
+      if (diff.length === 0) { window.alert('There is no saved change to undo.'); return; }
+      const lines = diff.slice(0, 8).map((d) => {
+        const line = `${d.path}: ${diffValueText(d.before)} → ${diffValueText(d.after)}`;
+        return line.length > 160 ? `${line.slice(0, 160)}…` : line;
+      });
+      if (diff.length > 8) lines.push(`…and ${diff.length - 8} more`);
+      if (!window.confirm(`Undo the last saved change?\n\n${lines.join('\n')}\n\n`
+        + 'Pressing Undo again brings the change back.')) return;
+      await undoConfig();
+      setPendingDiff(null);
+      load();
+    } catch (e: any) {
+      setConfigErr(e.message ?? 'Undo failed');
+    }
+  };
+
   // Show the new order at once, then re-read the server's view (also undoes a failed save).
   const reorderRatingSource = (field: string, providers: string[]) => {
     setRatingSources((rs) => rs && {
@@ -1187,6 +1224,7 @@ export default function SettingsPage({ onBack }: Props) {
         <button className="btn settings-back" onClick={onBack}>← Back</button>
         <h2>Settings</h2>
         <div className="settings-actions">
+          <button className="btn" onClick={() => void undoLastChange()}>Undo last change</button>
           <button className="btn" onClick={() => { logout().then(onBack); }}>Log out</button>
         </div>
       </header>
@@ -1206,7 +1244,7 @@ export default function SettingsPage({ onBack }: Props) {
         </div>
         <input
           className="login-input config-input"
-          type="search"
+          type="search" aria-label="Search all settings"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Search all settings…"
@@ -1249,7 +1287,8 @@ export default function SettingsPage({ onBack }: Props) {
                         onClick={() => setSearch(w.path.replace(/\[\d+\].*$/, ''))}>
                   {w.path}
                 </button>{' '}
-                {w.message}
+                {w.message}{' '}
+                {w.off && <button type="button" className="btn" onClick={() => void saveConfigPatch(w.off!, false)}>Turn it off</button>}
               </li>
             ))}
           </ul>
@@ -1282,13 +1321,25 @@ export default function SettingsPage({ onBack }: Props) {
           />
         )}
 
-        {tab === 'local' && (
+        {(tab === 'local' || tab === 'servers') && (
           <div className="settings-section">
-            <h3>Local services</h3>
-            {providers.filter((p) => p.kind === 'local').map((p) => (
+            {tab === 'servers' ? (
+              <div style={{ marginBottom: 16 }}>
+                <ServersPage key={`${configParsed?.server?.type} ${configParsed?.server?.url}`} />
+              </div>
+            ) : (
+              <>
+                <h3>Local services</h3>
+                <p className="muted">
+                  Looking for your media server?{' '}
+                  <button className="link" onClick={() => setTab('servers')}>It is under Servers</button>
+                </p>
+              </>
+            )}
+            {providers.filter((p) => p.kind === 'local' && (p.name === 'jellyfin') === (tab === 'servers')).map((p) => (
               <div key={p.name} className="service-card">
                 <div className="service-head">
-                  <strong>{p.name === 'jellyfin' ? 'Media server' : p.label}</strong> <HelpIcon help={p.long} />
+                  <strong>{p.name === 'jellyfin' ? `Connection to ${configParsed?.server?.name || srvName}` : p.label}</strong> <HelpIcon help={p.long} />
                   <TestButton service={p.name} />
                 </div>
                 {p.requires_key && p.secret && secret(p.secret)
@@ -1402,7 +1453,7 @@ export default function SettingsPage({ onBack }: Props) {
               </div>
             ))}
             {/* Sonarr / Radarr instances (S9f1a-fix) */}
-            {(['sonarr', 'radarr'] as const).map((app) => (
+            {tab === 'local' && (['sonarr', 'radarr'] as const).map((app) => (
               <MediaAppInstances
                 key={app}
                 app={app}

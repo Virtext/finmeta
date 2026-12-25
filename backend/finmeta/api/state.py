@@ -15,10 +15,10 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
-from finmeta.config.loading import ConfigError, load_config
+from finmeta.config.loading import ConfigError, explain_invalid, load_config
 from finmeta.config.models import Config
-from finmeta.engine import alerts, jobs, notify
-from finmeta.engine.plan import WritePlan
+from finmeta.engine import alerts, jobs, notify, scan_store
+from finmeta.engine.plan import ProviderWarning, WritePlan
 from finmeta.jellyfin_client import PathMapper
 from finmeta.media_server import MediaServer, make_media_server
 from finmeta.sources.factory import build_sources
@@ -53,6 +53,7 @@ class AppContext:
         plan_builder: Optional[Callable] = None,
         candidates_provider: Optional[Callable] = None,
         service_testers: Optional[Dict[str, Callable]] = None,
+        main: Optional["AppContext"] = None,
     ):
         from finmeta.engine.plan_builder import build_plan
         self._config_path = Path(config_path)
@@ -95,12 +96,15 @@ class AppContext:
             secret_key=os.environ.get("FINMETA_SECRET_KEY"),
         )
         migrate_server_secret(self._cfg, self.secrets, self._config_dir / ".server-key-migrated")
-        self.auth = AuthStore(self._config_dir)
+        # A further server (api.servers) shares the first one's login.
+        self.auth = main.auth if main else AuthStore(self._config_dir)
         # secretspec.secret_specs consults the store for already-saved instance
         # keys whose config entry does not exist yet.
         self.secrets_store = self.secrets
-        self.sessions = SessionManager()
-        self.login_limiter = LoginRateLimiter()
+        self.sessions = main.sessions if main else SessionManager()
+        self.login_limiter = main.login_limiter if main else LoginRateLimiter()
+        #: {file: server name} another server already writes; set by api.servers.
+        self.written_by_others: Callable[[], Dict[str, str]] = dict
         self.service_testers = service_testers
         self._config_error: Optional[str] = None
         self.scheduler = None
@@ -109,7 +113,9 @@ class AppContext:
         self.webhook_runs: set = set()
         self.notify_status: Dict[str, dict] = {}
         jobs.set_finish_listener(self._db_path, self._on_run_finished)
-        alerts.set_sink(self._db_path, self.redact)
+        self.alert_sink = (self._db_path, self.redact)
+        if main is None:
+            alerts.set_sink(*self.alert_sink)
 
     # -- notifications (2.4) -----------------------------------------------
     def _on_run_finished(self, run_id: str, status: str) -> None:
@@ -117,14 +123,14 @@ class AppContext:
         server or a dead ntfy never holds up (or fails) the run."""
         webhook = run_id in self.webhook_runs
         self.webhook_runs.discard(run_id)
-        if status == "error":
-            self._alert_run_failed(run_id)
-        if status not in ("ok", "error") or not notify.enabled_channels(self._cfg.notifications):
+        if status in ("error", "partial"):
+            self._alert_run_failed(run_id, status)
+        if status not in ("ok", "error", "partial") or not notify.enabled_channels(self._cfg.notifications):
             return
         threading.Thread(target=self._notify_run, args=(self._cfg, run_id, webhook),
                          name=f"notify-{run_id}", daemon=True).start()
 
-    def _alert_run_failed(self, run_id: str) -> None:
+    def _alert_run_failed(self, run_id: str, status: str = "error") -> None:
         try:
             run = jobs.get_run(self._db_path, run_id) or {}
             detail = f"{run.get('action') or ''} · {run.get('scope') or ''}"
@@ -134,7 +140,9 @@ class AppContext:
                 detail += f" · {n} error{'s' if n != 1 else ''}"
             # One row per action+scope: repeated failures merge into a ×N count.
             key = f"run_failed:{run.get('action') or ''}:{run.get('scope') or ''}"
-            alerts.record("run_failed", key, "Run failed", detail, "#/activity")
+            title = "Run failed" if status == "error" else "Run finished with errors"
+            alerts.record("run_failed", key, title, detail, "#/activity",
+                          sink=self.alert_sink)
         except Exception:  # noqa: BLE001 - never break the run's finish hook
             logging.getLogger(__name__).debug("run_failed alert skipped", exc_info=True)
 
@@ -256,7 +264,7 @@ class AppContext:
         except ConfigError as exc:
             self._config_error = str(exc)
             alerts.record("config_error", "config_error", "Config could not be loaded",
-                          str(exc), "#/settings")
+                          str(exc), "#/settings", sink=self.alert_sink)
             return (False, str(exc))
         with self._cfg_lock:
             self._apply_config(cfg)
@@ -290,17 +298,18 @@ class AppContext:
         try:
             cfg = Config(**(data or {}))
         except Exception as exc:
-            raise ConfigError(f"invalid config: {exc}") from exc
+            raise ConfigError(f"invalid config: {explain_invalid(exc)}") from exc
         # Save the current (previous) config as last-good before overwriting.
         write_text_atomic(self.last_good_path(), self._config_path.read_text())
-        with self._cfg_lock:
-            self._apply_config(cfg)
         # Audit B7: atomic write (temp + fsync + os.replace), so a crash
         # mid-write never leaves a truncated config.yml that stops the app
-        # from starting. The in-memory config is already applied above.
+        # from starting. Before the running config changes: on a full disk the
+        # two would differ until the next restart.
         write_text_atomic(
             self._config_path,
             yaml_text if yaml_text.endswith("\n") else yaml_text + "\n")
+        with self._cfg_lock:
+            self._apply_config(cfg)
         self.reschedule()
 
     @staticmethod
@@ -377,11 +386,18 @@ class AppContext:
         return None
 
     def undo_config(self) -> bool:
-        """Restore ``config.last-good.yml`` over the live config and reload."""
+        """Swap the live config with ``config.last-good.yml`` and reload, so a
+        second undo brings the change back. An invalid last-good changes nothing."""
         lg = self.last_good_path()
         if not lg.is_file():
             return False
-        write_text_atomic(self._config_path, lg.read_text())  # audit B7
+        previous, current = lg.read_text(), self.config_text()
+        try:
+            load_config(lg)
+        except ConfigError:
+            return False
+        write_text_atomic(lg, current)
+        write_text_atomic(self._config_path, previous)  # audit B7
         ok, _err = self.reload()
         return ok
 
@@ -397,20 +413,28 @@ class AppContext:
     # -- client factories ---------------------------------------------------
     def make_jellyfin(self, cfg: Optional[Config] = None) -> MediaServer:
         cfg = cfg or self._cfg
-        return make_media_server(cfg.server, _resolve_secret(
+        jf = make_media_server(cfg.server, _resolve_secret(
             cfg, self.secrets, server_secret_name(cfg.server.type)))
+        jf.id_fixes = self.overrides.id_fixes()
+        jf.alert_sink = self.alert_sink
+        return jf
 
     def make_tmdb(self, cfg: Optional[Config] = None) -> TmdbClient:
         cfg = cfg or self._cfg
-        return TmdbClient(
+        tmdb = TmdbClient(
             api_key=self.resolve_secret("tmdb_key") or "",
             cache_path=str(self._config_dir / "cache.db"),
         )
+        tmdb.alert_sink = self.alert_sink
+        return tmdb
 
     def make_sources(self, cfg: Optional[Config] = None) -> Dict[str, object]:
         cfg = cfg or self._cfg
-        return build_sources(cfg, cache_path=str(self._config_dir / "cache.db"),
-                             secrets=self.secrets)
+        sources = build_sources(cfg, cache_path=str(self._config_dir / "cache.db"),
+                                secrets=self.secrets)
+        if "tmdb" in sources:
+            sources["tmdb"].alert_sink = self.alert_sink
+        return sources
 
     def make_mapper(self, cfg: Optional[Config] = None) -> PathMapper:
         cfg = cfg or self._cfg
@@ -452,7 +476,8 @@ class AppContext:
             hit = self._cache.get(cache_key)
             if hit is not None:
                 self._cache.move_to_end(cache_key)  # LRU: mark as recently used
-                return hit
+        if hit is not None:
+            return self.leave_foreign_files(hit)
         jf = self.make_jellyfin(cfg)
         tmdb = self.make_tmdb(cfg)
         sources = self.make_sources(cfg)
@@ -475,6 +500,21 @@ class AppContext:
             self._cache.move_to_end(cache_key)
             while len(self._cache) > _PLAN_CACHE_MAX_ENTRIES:
                 self._cache.popitem(last=False)  # evict least-recently-used
+        return self.leave_foreign_files(plan)
+
+    def leave_foreign_files(self, plan: WritePlan) -> WritePlan:
+        """Drop the files another server already writes, and say so in the plan."""
+        others = self.written_by_others()
+        counts: Dict[str, int] = {}
+        for ip in plan.items if others else []:
+            keep = [f for f in ip.files if str(Path(f.target_path)) not in others]
+            for f in ip.files if len(keep) != len(ip.files) else []:
+                if who := others.get(str(Path(f.target_path))):
+                    counts[who] = counts.get(who, 0) + 1
+            ip.files = keep
+        plan.provider_warnings += [
+            ProviderWarning(provider=who, error="this server already writes these files, so they are left alone",
+                            count=n) for who, n in counts.items()]
         return plan
 
     def _apply_overrides(self, plan: WritePlan) -> WritePlan:
@@ -644,6 +684,8 @@ class AppContext:
     def start(self) -> None:
         from finmeta.engine.image_packs import seed_bundled_packs
         seed_bundled_packs(self._config_dir)
+        jobs.fail_unfinished(self._db_path)
+        scan_store.fail_unfinished(self._db_path)
         from finmeta.api import scheduler as sched
         sched.start(self)
 

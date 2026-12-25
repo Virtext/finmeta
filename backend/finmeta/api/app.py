@@ -11,11 +11,18 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from finmeta import __version__
+from finmeta.api.routes_assistant import router as assistant_router
+from finmeta.api.deps import upstream_error
+from finmeta.api.servers import ServerPrefix, Servers, request_context
+from finmeta.api.servers import router as servers_router
+from finmeta.jellyfin_client.client import JellyfinError
+from finmeta.sources.tmdb import TmdbError
 from finmeta.api.state import AppContext
 from finmeta.api.routes_core import router as core_router
 from finmeta.api.routes_candidates import router as cand_router
@@ -26,6 +33,7 @@ from finmeta.api.routes_settings import router as settings_router
 from finmeta.api.routes_logo_packs import router as logo_packs_router
 from finmeta.api.routes_profiles import router as profiles_router
 from finmeta.api.routes_image_packs import router as image_packs_router
+from finmeta.api.routes_collections import lists_router
 from finmeta.api.routes_collections import manage_router as collections_manage_router
 from finmeta.api.routes_collections import router as collections_router
 from finmeta.api.routes_webhooks import router as webhooks_router
@@ -118,7 +126,7 @@ def _install_middleware(app: FastAPI) -> None:
     # responses go out with no security headers at all.
     @app.middleware("http")
     async def finmeta_auth_and_redaction(request: Request, call_next):
-        ctx = request.app.state.context
+        ctx = request_context(request)
         path = request.url.path
         is_api = path.startswith("/api")
         if is_api and auth_enabled() and not _is_public(path):
@@ -160,7 +168,19 @@ def _install_middleware(app: FastAPI) -> None:
         return response
 
 
+def _install_error_handlers(app: FastAPI) -> None:
+    """A media server or provider that fails is a 404/502 with a reason, never a bare 500."""
+    async def upstream(request: Request, exc: Exception) -> JSONResponse:
+        logging.getLogger(__name__).warning("%s: %s", request.url.path, exc)
+        err = upstream_error(request_context(request), exc)
+        return JSONResponse(status_code=err.status_code, content={"detail": err.detail})
+    for cls in (JellyfinError, TmdbError, httpx.HTTPError, httpx.InvalidURL):
+        app.add_exception_handler(cls, upstream)
+
+
 def create_app(context: AppContext) -> FastAPI:
+    servers = Servers(context)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         from finmeta.api.auth import auth_enabled
@@ -168,11 +188,11 @@ def create_app(context: AppContext) -> FastAPI:
             logging.getLogger(__name__).warning(
                 "FINMETA_AUTH=off: authentication is DISABLED -- anyone who can reach this "
                 "port has full admin access. Never use this outside local development.")
-        context.start()
+        servers.start()
         try:
             yield
         finally:
-            context.shutdown()
+            servers.shutdown()
 
     app = FastAPI(
         title="Finmeta API", version=__version__, lifespan=lifespan,
@@ -182,7 +202,10 @@ def create_app(context: AppContext) -> FastAPI:
         swagger_ui_oauth2_redirect_url=None,
     )
     app.state.context = context
+    app.state.servers = servers
     _install_middleware(app)
+    app.add_middleware(ServerPrefix, servers=servers)  # last = outermost: before the login check
+    _install_error_handlers(app)
 
     app.include_router(core_router)
     app.include_router(cand_router)
@@ -195,11 +218,14 @@ def create_app(context: AppContext) -> FastAPI:
     app.include_router(image_packs_router)
     app.include_router(collections_router)
     app.include_router(collections_manage_router)
+    app.include_router(lists_router)
     app.include_router(webhooks_router)
     app.include_router(scans_router)
     app.include_router(activity_router)
     app.include_router(alerts_router)
     app.include_router(backup_router)
+    app.include_router(assistant_router)
+    app.include_router(servers_router)
 
     # Serve the UI last so /api/* and /api/docs win.
     web = _web_dir()

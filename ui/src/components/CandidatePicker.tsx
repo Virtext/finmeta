@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { getCandidates, selectCandidate } from '../api';
+import { BASE, getCandidates, selectCandidate } from '../api';
 import type { Candidate, CandidatesResp, SeasonView } from '../types';
 import SeasonPosters from './SeasonPosters';
 
@@ -35,10 +35,10 @@ function groupBySource(cands: Candidate[]): [string, Candidate[]][] {
 export function CandidateThumb({ c }: { c: Candidate }) {
   return (
     <img
-      src={c.thumb_url} alt={c.kind} loading="lazy"
+      src={BASE + c.thumb_url} alt={c.kind} loading="lazy"
       // the provider may lack a small version of this one
       onError={(e) => {
-        if (e.currentTarget.getAttribute('src') !== c.proxy_url) e.currentTarget.src = c.proxy_url;
+        if (e.currentTarget.getAttribute('src') !== BASE + c.proxy_url) e.currentTarget.src = BASE + c.proxy_url;
       }}
     />
   );
