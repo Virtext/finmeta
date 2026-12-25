@@ -143,6 +143,7 @@ def test_models_are_listed_for_the_setup(assistant):
         200, json={"data": [{"id": "b"}, {"id": "a"}]}))
     with _client(assistant) as client:
         assert client.get("/api/assistant/models").json() == {"models": ["a", "b"]}
+    assert respx.calls.last.request.headers["anthropic-version"]  # Claude's docs require it
 
 
 @pytest.mark.parametrize("url", ["file:///etc/passwd", "llm:8080", "ftp://x"])

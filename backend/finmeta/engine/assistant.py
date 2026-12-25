@@ -35,7 +35,9 @@ class AssistantError(RuntimeError):
 def _call(cfg: AssistantConfig, key: Optional[str], method: str, path: str, body: Any = None) -> Any:
     try:
         r = httpx.request(method, cfg.url.rstrip("/") + path, json=body, timeout=cfg.timeout,
-                          headers={"Authorization": f"Bearer {key}"} if key else {})
+                          # Claude's model list asks for a version, the other services ignore it.
+                          headers={"anthropic-version": "2023-06-01",
+                                   **({"Authorization": f"Bearer {key}"} if key else {})})
     except httpx.ReadTimeout as exc:
         raise AssistantError(f"the model did not answer within {cfg.timeout:g} seconds. A server on your own network "
                              "may still be loading it: try again in a few minutes, choose a model that is already "
