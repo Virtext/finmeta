@@ -68,6 +68,7 @@ class SiloClient(JellyfinClient):
         self._refresh_ids: Dict[str, str] = {}                # season/episode id -> series content_id
         self._api_checked = False
         self._content_ids: Dict[str, str] = {}                # compat id -> v2 content_id
+        self._types: Dict[str, str] = {}                      # v2 content_id -> Movie/Series
         self._library_ids: Dict[str, List[str]] = {}          # v2 content_id -> library ids
         self._collections: Dict[str, Dict[str, Any]] = {}     # v2 collection id -> admin entry
 
@@ -130,7 +131,8 @@ class SiloClient(JellyfinClient):
 
     # -- real paths ------------------------------------------------------------
     def _load_catalog(self, kind: str) -> Dict[str, Dict[str, Any]]:
-        """Catalog entries by ``tmdb:<id>``, ``tvdb:<id>`` and ``imdb:<id>``."""
+        """Catalog entries by ``tmdb:<id>``, ``tvdb:<id>`` and ``imdb:<id>``; a title Silo
+        has not matched has none of them and goes by its ``local-<hex>`` content id."""
         out: Dict[str, Dict[str, Any]] = {}
         for it in self._paged("/admin/catalog/items", type=kind, include_file_paths="true"):
             if not it.get("content_id"):
@@ -138,12 +140,15 @@ class SiloClient(JellyfinClient):
             for src in ("tmdb", "tvdb", "imdb"):
                 if it.get(f"{src}_id"):
                     out.setdefault(f"{src}:{it[f'{src}_id']}", it)
+            if it["content_id"].startswith("local-"):
+                out[it["content_id"]] = it
         return out
 
     def _entry(self, kind: str, keys: Sequence[str]) -> Optional[Dict[str, Any]]:
         cat = self._catalog.get(kind)
-        if cat is None or not any(k in cat for k in keys):
-            cat = self._catalog[kind] = self._load_catalog(kind)  # once more on a miss: new titles
+        # once more on a miss, for new titles -- but not for every title Silo has not matched
+        if cat is None or not (any(k in cat for k in keys) or keys[0].startswith("local-")):
+            cat = self._catalog[kind] = self._load_catalog(kind)
         return next((cat[k] for k in keys if k in cat), None)
 
     def _files(self, series_cid: str) -> List[Dict[str, Any]]:
@@ -191,13 +196,16 @@ class SiloClient(JellyfinClient):
         # A series can come with only Tvdb/Imdb ids: TMDb first, then those.
         pids = {k.lower(): str(v) for k, v in (d.get("ProviderIds") or {}).items() if v}
         keys = [f"{src}:{pids[src]}" for src in ("tmdb", "tvdb", "imdb") if src in pids]
-        if kind not in ("Movie", "Series") or not keys:
+        if kind not in ("Movie", "Series"):
             return
+        if not keys:  # not matched by Silo: the compat id ends in the content id's 28 hex digits
+            keys = ["local-" + d.get("Id", "").replace("-", "")[4:]]
         entry = self._entry("movie" if kind == "Movie" else "series", keys)
         if entry is None:
             d["Path"] = None  # not in Silo's catalog (yet): unmapped -> skipped
             return
         self._content_ids[d.get("Id", "")] = entry["content_id"]
+        self._types[entry["content_id"]] = kind
         self._library_ids[entry["content_id"]] = list(entry.get("library_ids") or [])
         d["Path"] = self._real_path(entry)  # Silo omits Path on series entirely
         # Silo's Jellyfin port sends no CommunityRating (poster rotation then found
@@ -312,8 +320,9 @@ class SiloClient(JellyfinClient):
                 cid = m.get("media_item_id") or ""
                 compat = self._compat_id(cid)
                 if compat:
+                    kind = "Movie" if cid.startswith("movie-") else "Series"
                     out.append(Item(id=compat, name=m.get("title") or "",
-                                    type="Movie" if cid.startswith("movie-") else "Series"))
+                                    type=self._types.get(cid, kind)))
             return out
         return super().get_items(parent_id=parent_id, include_item_types=include_item_types, **kw)
 

@@ -4,6 +4,14 @@ What changed in each Finmeta release, written for the people running it.
 Each version also has a page under [Releases](https://github.com/Virtext/finmeta/releases),
 built from this file, and a matching Docker image: `ghcr.io/virtext/finmeta:<version>`.
 
+## [3.0.1] - 2026-12-25
+
+> Collections on Silo no longer fail because of one title Silo has not matched.
+
+### Fixed
+- **Silo:** a film or series Silo has not matched itself no longer stops the whole collection from being made.
+- Such titles can now get artwork too.
+
 ## [3.0.0] - 2026-12-25
 
 > Several media servers in one Finmeta, an optional assistant, missing films you can send to Radarr, undo in the web interface, and many fixes that make runs safer.

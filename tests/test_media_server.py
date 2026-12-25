@@ -355,6 +355,35 @@ def test_silo_maps_a_series_without_a_tmdb_provider_id_by_tvdb_or_imdb():
 
 
 @respx.mock
+def test_silo_maps_a_title_it_has_not_matched_itself():
+    """A title Silo has no TMDb/TVDB/IMDb id for is "local-<28 hex>" in the catalog, and its
+    compat id ends in the same 28 hex digits (seen 2026-12-25). It got no content id, so one
+    such film made the whole collection fail."""
+    client = _silo()
+    _silo_info()
+    film, unknown = "02c4aaaa-bbbb-cccc-dddd-eeeeffff0001", "02c4aaaa-bbbb-cccc-dddd-eeeeffff0002"
+    respx.get("http://jf/Items").mock(return_value=httpx.Response(200, json={"Items": [
+        {"Id": film, "Type": "Movie", "Path": "/silo/1.mkv", "ProviderIds": {}},
+        {"Id": unknown, "Type": "Movie", "Path": "/silo/2.mkv"}], "TotalRecordCount": 2}))
+    catalog = respx.get("http://web/api/v2/admin/catalog/items").mock(
+        return_value=httpx.Response(200, json={
+            "items": [{"type": "movie", "content_id": "local-aaaabbbbccccddddeeeeffff0001",
+                       "library_ids": ["1"], "versions": [{"file_path": "/media/A/a.mkv"}]}],
+            "page": {"has_more": False}}))
+    respx.get("http://web/api/v2/admin/collections").mock(return_value=httpx.Response(200, json={
+        "items": [{"id": "7", "title": "Genre"}]}))
+    respx.get("http://web/api/v2/admin/collections/7/items").mock(
+        return_value=httpx.Response(200, json={
+            "items": [{"media_item_id": "local-aaaabbbbccccddddeeeeffff0001", "title": "A"}],
+            "page": {"has_more": False}}))
+    assert [i.path for i in client.get_items()] == ["/media/A/a.mkv", None]
+    assert catalog.call_count == 1  # an unknown one does not load the whole catalog again
+    assert client._content_id(film)[1] == "local-aaaabbbbccccddddeeeeffff0001"
+    assert [(m.id, m.type) for m in client.get_items(parent_id="7")] == [(film, "Movie")]
+    client.close()
+
+
+@respx.mock
 def test_silo_collage_is_no_poster_and_the_tag_ignores_the_url_signature():
     """Silo shows a collage for a collection without a poster, so Finmeta took it
     for someone else's poster and never set its own (2026-12-05). Its poster URLs
