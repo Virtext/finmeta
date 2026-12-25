@@ -316,6 +316,56 @@ def list_franchises(ctx: AppContext = Depends(get_ctx)) -> dict:
             "unknown": unknown}
 
 
+@lists_router.get("/franchises/radarr")  # before /franchises/{collection_id}
+def radarr_targets(ctx: AppContext = Depends(get_ctx)) -> dict:
+    """Each Radarr's quality profiles, root folders and films, for the form on Missing films."""
+    out = []
+    for name, radarr in ctx.make_radarrs():
+        row = {"name": name, "profiles": [], "folders": [], "tmdb_ids": [], "error": ""}
+        with radarr:
+            try:
+                row["profiles"] = radarr.quality_profiles()
+                row["folders"] = [f["path"] for f in radarr.root_folders() if f.get("path")]
+                row["tmdb_ids"] = [m["tmdbId"] for m in radarr.movies() if m["tmdbId"]]
+            except Exception as exc:  # one Radarr that is down must not hide the others
+                row["error"] = ctx.redact(f"{name} did not answer as expected: {exc}")
+        out.append(row)
+    return {"radarrs": out, "dry_run": ctx.config.dry_run}
+
+
+class AddFilm(BaseModel):
+    radarr: str = Field(min_length=1, max_length=200)
+    tmdb_id: int = Field(gt=0)
+    quality_profile_id: int = Field(gt=0)
+    folder: str = Field(min_length=1, max_length=4096)
+    search: bool = False
+
+
+@lists_router.post("/franchises/radarr")
+def add_film(body: AddFilm, ctx: AppContext = Depends(get_ctx)) -> dict:
+    """Add one film to Radarr. ``added`` is false when Radarr already had it."""
+    if ctx.config.dry_run:
+        raise HTTPException(status_code=409, detail="dry_run is true -- Finmeta adds nothing to Radarr "
+                                                    "until it is set to false (Settings)")
+    radarrs = ctx.make_radarrs()
+    try:
+        radarr = dict(radarrs).get(body.radarr)
+        if radarr is None:
+            raise HTTPException(status_code=404, detail="no such Radarr, or it is off or has no key")
+        try:
+            if radarr.movie_by_tmdb(body.tmdb_id):
+                return {"added": False}
+            radarr.add_movie(body.tmdb_id, quality_profile_id=body.quality_profile_id,
+                             root_folder=body.folder, search=body.search)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=ctx.redact(
+                f"Radarr did not add it: {exc}. Radarr's own log says why")) from exc
+        return {"added": True}
+    finally:
+        for _, r in radarrs:
+            r.close()
+
+
 @lists_router.get("/franchises/{collection_id}")
 def franchise_films(collection_id: int, ctx: AppContext = Depends(get_ctx)) -> dict:
     """Every film in one TMDb series, oldest first."""

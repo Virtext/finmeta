@@ -450,14 +450,8 @@ class TrashConfirmIn(BaseModel):
 @contextmanager
 def _dup_clients(ctx: AppContext):
     """(jellyfin, mapper, [(radarr name, client)]) for one request, all closed after."""
-    from finmeta.arr.radarr import RadarrClient
     cfg = ctx.config
-    radarrs = []
-    for inst in cfg.media_apps.radarr:
-        key = ctx.resolve_secret(inst.api_key) if inst.enabled else None
-        if key:
-            radarrs.append((inst.name, RadarrClient(
-                inst.url, api_key=key, timeout=inst.timeout, verify_ssl=inst.verify_ssl)))
+    radarrs = ctx.make_radarrs(cfg)
     jf = ctx.make_jellyfin(cfg)
     try:
         yield jf, ctx.make_mapper(cfg), radarrs

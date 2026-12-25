@@ -1501,7 +1501,8 @@ class Config(_Strict):
         description="Sonarr and Radarr instances.",
         json_schema_extra={"tier": "basic", "help": "Your Sonarr (`media_apps.sonarr`) and Radarr (`media_apps.radarr`) "
         "instances. Each has a url, the name of the secret holding its API key, timeout, verify_ssl "
-        "and enabled. Finmeta is read-only against these — it never adds, edits or deletes anything."})
+        "and enabled. Finmeta only reads from these, unless you ask for a change yourself: add missing films to "
+        "Radarr, clean up duplicates, or turn their image writing on or off."})
     libraries: Dict[str, LibraryConfig] = Field(
         default_factory=dict,
         description="Named library profiles (the main config surface).",

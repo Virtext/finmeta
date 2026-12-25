@@ -1,8 +1,6 @@
 """Radarr v3 client (S9f1a).
 
-``X-Api-Key`` header. Exposes system status, the movie list and the
-calendar, all GET. The one write (image writing on/off) is in
-:class:`finmeta.arr.base.ArrClient`.
+``X-Api-Key`` header. The few writes are listed in :mod:`finmeta.arr.base`.
 """
 from __future__ import annotations
 
@@ -45,7 +43,21 @@ class RadarrClient(ArrClient):
         """``GET /api/v3/movie/{id}`` -- raw, with ``movieFile``."""
         return self._get(f"/api/v3/movie/{movie_id}") or {}
 
-    # -- S15 duplicate handover (the only writes, see arr/base.py) ----------
+    def quality_profiles(self) -> List[Dict[str, Any]]:
+        """``GET /api/v3/qualityprofile``."""
+        return [{"id": p["id"], "name": p.get("name") or ""}
+                for p in self._get("/api/v3/qualityprofile") or []]
+
+    def add_movie(self, tmdb_id: int, *, quality_profile_id: int, root_folder: str,
+                  search: bool) -> None:
+        """Add one film, monitored. Radarr looks up the title itself, and does not
+        search for a film before it is released."""
+        self._post("/api/v3/movie", {
+            "tmdbId": tmdb_id, "qualityProfileId": quality_profile_id, "rootFolderPath": root_folder,
+            "monitored": True, "minimumAvailability": "released", "tags": [],
+            "addOptions": {"searchForMovie": search}})
+
+    # -- S15 duplicate handover ---------------------------------------------
     def rescan_movie(self, movie_id: int) -> Dict[str, Any]:
         return self._post("/api/v3/command", {"name": "RescanMovie", "movieId": movie_id}) or {}
 

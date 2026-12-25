@@ -841,6 +841,15 @@ export interface Franchise { id: number; name: string; owned: number[]; }
 export interface FranchiseFilm { id: number; title: string; release_date: string; released: boolean; }
 export const getFranchises = () => j<{ franchises: Franchise[]; unknown: number }>('/api/franchises');
 export const getFranchiseFilms = (id: number) => j<{ films: FranchiseFilm[] }>(`/api/franchises/${id}`);
+export interface RadarrTarget {
+  name: string; profiles: { id: number; name: string }[]; folders: string[]; tmdb_ids: number[]; error: string;
+}
+export const getRadarrTargets = () => j<{ radarrs: RadarrTarget[]; dry_run: boolean }>('/api/franchises/radarr');
+export const addFilmToRadarr = (body: {
+  radarr: string; tmdb_id: number; quality_profile_id: number; folder: string; search: boolean;
+}) => j<{ added: boolean }>('/api/franchises/radarr', {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+});
 
 export interface Alert {
   id: number; kind: string; title: string; detail: string; link: string | null;

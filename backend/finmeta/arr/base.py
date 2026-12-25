@@ -7,6 +7,7 @@ pinned to its callers by tests/test_arr.py:
   image writing off/on, which otherwise overwrites Finmeta's poster.jpg.
 - ``RadarrClient.rescan_movie`` / ``manual_import`` (``_post``): the
   duplicate handover, so Radarr points at the copy that stays.
+- ``RadarrClient.add_movie`` (``_post``): films ticked on Missing films.
 """
 from __future__ import annotations
 
@@ -100,7 +101,7 @@ class ArrClient:
         self._raise_for(self._client.request("PUT", path, headers=self._headers(), json=body))
 
     def _post(self, path: str, body: Dict[str, Any]) -> Any:
-        """Only for RadarrClient's S15 handover commands -- pinned by tests/test_arr.py."""
+        """Only for the RadarrClient writes in the module docstring -- pinned by tests/test_arr.py."""
         resp = self._client.request("POST", path, headers=self._headers(), json=body)
         self._raise_for(resp)
         return resp.json() if resp.content else None

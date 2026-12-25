@@ -46,7 +46,9 @@ def test_clients_expose_no_write_methods():
         # rescan_movie()/manual_import(), pinned below by test_writes_are_pinned.
         assert set(methods) <= {"series", "calendar", "episodes", "root_folders"} | {
             "movies", "movie_by_tmdb", "movie", "wait_command", "manual_import_candidates",
-            "rescan_movie", "manual_import"}, \
+            "rescan_movie", "manual_import",
+            # Missing films -> Radarr, approved by the operator 2026-12-25
+            "quality_profiles", "add_movie"}, \
             f"{cls.__name__} defines {methods}"
         base_methods = [n for n, v in vars(ArrClient).items() if callable(v)]
         # the only request primitive is _get; no post/put/delete anywhere
@@ -208,7 +210,8 @@ def test_timeout_and_verify_ssl_applied():
 
 def test_writes_are_pinned():
     """The approved writes and nothing else: _put only in set_image_writing,
-    _post only in RadarrClient.rescan_movie / manual_import (S15), no other verb."""
+    _post only in RadarrClient.rescan_movie / manual_import (S15) and add_movie
+    (Missing films, 2026-12-25), no other verb."""
     import finmeta.arr.base as base
     import finmeta.arr.radarr as radarr
     import finmeta.arr.sonarr as sonarr
@@ -220,7 +223,8 @@ def test_writes_are_pinned():
 
     assert callers("_put") == {("ArrClient", "set_image_writing")}
     assert callers("_post") == {("RadarrClient", "rescan_movie"),
-                                ("RadarrClient", "manual_import")}
+                                ("RadarrClient", "manual_import"),
+                                ("RadarrClient", "add_movie")}
     for m in (base, sonarr, radarr):
         src = inspect.getsource(m)
         assert '"DELETE"' not in src and '"PATCH"' not in src

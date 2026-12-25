@@ -13,8 +13,9 @@ import logging
 import threading
 from collections import OrderedDict
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
+from finmeta.arr.radarr import RadarrClient
 from finmeta.config.loading import ConfigError, explain_invalid, load_config
 from finmeta.config.models import Config
 from finmeta.engine import alerts, jobs, notify, scan_store
@@ -418,6 +419,12 @@ class AppContext:
         jf.id_fixes = self.overrides.id_fixes()
         jf.alert_sink = self.alert_sink
         return jf
+
+    def make_radarrs(self, cfg: Optional[Config] = None) -> List[Tuple[str, RadarrClient]]:
+        """(name, client) for every enabled Radarr with a key. The caller closes them."""
+        return [(i.name, RadarrClient(i.url, api_key=key, timeout=i.timeout, verify_ssl=i.verify_ssl))
+                for i in (cfg or self._cfg).media_apps.radarr
+                if i.enabled and (key := self.resolve_secret(i.api_key))]
 
     def make_tmdb(self, cfg: Optional[Config] = None) -> TmdbClient:
         cfg = cfg or self._cfg

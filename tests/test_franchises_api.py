@@ -1,9 +1,14 @@
 """GET /api/franchises: which films of a series the library lacks. Read-only."""
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import httpx
+import respx
+
+from finmeta.config.models import MediaAppsConfig
 from finmeta.sources.cache import SqliteCache, cache_key
 from finmeta.sources.tmdb import _clean, _details_request
 from test_activity_api import _client, ctx_factory  # noqa: F401 -- fixture
@@ -57,3 +62,64 @@ def test_playlist_users(ctx_factory, monkeypatch):  # noqa: F811
     monkeypatch.setattr(ctx, "make_jellyfin", lambda *a, **k: jf)
     with _client(ctx) as client:
         assert client.get("/api/playlists/users").json() == {"users": ["Ann", "bob"]}
+
+
+# -- missing films -> Radarr ----------------------------------------------------
+
+RADARR = "http://radarr/api/v3"
+FILM = {"radarr": "main", "tmdb_id": 9, "quality_profile_id": 4, "folder": "/movies"}
+
+
+def _with_radarr(ctx_factory, dry_run=False):
+    ctx = ctx_factory(dry_run=dry_run)
+    ctx.secrets.set("radarr_main", "radarr-secret-key")
+    ctx.config.media_apps = MediaAppsConfig(radarr=[
+        {"name": "main", "url": "http://radarr", "api_key": "radarr_main"},
+        {"name": "off", "url": "http://off", "api_key": "radarr_main", "enabled": False}])
+    return ctx
+
+
+@respx.mock
+def test_radarr_choices_for_the_form(ctx_factory):  # noqa: F811
+    ctx = _with_radarr(ctx_factory)
+    respx.get(RADARR + "/qualityprofile").mock(return_value=httpx.Response(200, json=[{"id": 4, "name": "HD"}]))
+    respx.get(RADARR + "/rootfolder").mock(return_value=httpx.Response(200, json=[{"id": 1, "path": "/movies"}]))
+    films = respx.get(RADARR + "/movie").mock(return_value=httpx.Response(200, json=[{"id": 1, "tmdbId": 2}]))
+    with _client(ctx) as client:
+        assert client.get("/api/franchises/radarr").json() == {"dry_run": False, "radarrs": [
+            {"name": "main", "profiles": [{"id": 4, "name": "HD"}], "folders": ["/movies"],
+             "tmdb_ids": [2], "error": ""}]}
+        films.mock(side_effect=httpx.ConnectError("refused radarr-secret-key"))
+        r = client.get("/api/franchises/radarr")
+    assert r.status_code == 200 and "refused" in r.json()["radarrs"][0]["error"]
+    assert "radarr-secret-key" not in r.text
+
+
+@respx.mock
+def test_one_film_is_added_and_searched_for_only_when_asked(ctx_factory):  # noqa: F811
+    ctx = _with_radarr(ctx_factory)
+    have = respx.get(RADARR + "/movie", params={"tmdbId": 9}).mock(return_value=httpx.Response(200, json=[]))
+    add = respx.post(RADARR + "/movie").mock(return_value=httpx.Response(201, json={"id": 1}))
+    with _client(ctx) as client:
+        assert client.post("/api/franchises/radarr", json=FILM).json() == {"added": True}
+        assert json.loads(add.calls.last.request.content) == {
+            "tmdbId": 9, "qualityProfileId": 4, "rootFolderPath": "/movies", "monitored": True,
+            "minimumAvailability": "released", "tags": [], "addOptions": {"searchForMovie": False}}
+        client.post("/api/franchises/radarr", json={**FILM, "search": True})
+        assert json.loads(add.calls.last.request.content)["addOptions"] == {"searchForMovie": True}
+        add.mock(return_value=httpx.Response(400))
+        assert client.post("/api/franchises/radarr", json=FILM).status_code == 502
+        have.mock(return_value=httpx.Response(200, json=[{"id": 1}]))  # Radarr has it already
+        sent = add.call_count
+        assert client.post("/api/franchises/radarr", json=FILM).json() == {"added": False}
+        assert client.post("/api/franchises/radarr", json={**FILM, "radarr": "off"}).status_code == 404
+        assert client.post("/api/franchises/radarr", json={**FILM, "tmdb_id": 0}).status_code == 422
+    assert add.call_count == sent
+
+
+@respx.mock
+def test_dry_run_adds_nothing(ctx_factory):  # noqa: F811
+    ctx = _with_radarr(ctx_factory, dry_run=True)
+    with _client(ctx) as client:
+        assert client.post("/api/franchises/radarr", json=FILM).status_code == 409
+    assert not respx.calls
