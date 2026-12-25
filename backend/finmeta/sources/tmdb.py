@@ -61,6 +61,11 @@ def cached_details(cache: SqliteCache, kind: str, tmdb_id,
     return cache.get(cache_key(path, _clean(params)))
 
 
+def cached_collection(cache: SqliteCache, collection_id, language: Optional[str] = None) -> Optional[dict]:
+    """The same for :meth:`TmdbClient.collection_details`."""
+    return cache.get(cache_key(f"/collection/{collection_id}", _clean({"language": language})))
+
+
 class TmdbClient:
     alert_sink = None  # set by AppContext, see JellyfinClient.alert_sink
 

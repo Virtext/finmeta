@@ -8,6 +8,14 @@
 node_modules
 fixture/library
 config/cache.db
+config/cache.db-*
+config/.trash-sweep
+config/collection_posters.json
+config/managed_collections.json
+
+# local code map (names and paths from this machine)
+graphify-out/
+
 config/cache/
 config/backups
 config/trash

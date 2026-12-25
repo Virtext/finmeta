@@ -837,14 +837,17 @@ export const removeServer = (id: string) =>
   j<{ moved_to: string }>(`/api/servers/${enc(id)}`, { method: 'DELETE' });
 
 export const getPlaylistUsers = () => j<{ users: string[] }>('/api/playlists/users');
-export interface Franchise { id: number; name: string; owned: number[]; }
+export interface Franchise { id: number; name: string; owned: number[]; films?: FranchiseFilm[]; }
 export interface FranchiseFilm { id: number; title: string; release_date: string; released: boolean; }
-export const getFranchises = () => j<{ franchises: Franchise[]; unknown: number }>('/api/franchises');
+/** ``last``: what the server answered last time, at once and marked ``kept`` (a fresh answer if there is none). */
+export const getFranchises = (last: boolean) =>
+  j<{ franchises: Franchise[]; unknown: number; kept?: boolean }>(`/api/franchises${last ? '?kept=1' : ''}`);
 export const getFranchiseFilms = (id: number) => j<{ films: FranchiseFilm[] }>(`/api/franchises/${id}`);
 export interface RadarrTarget {
   name: string; profiles: { id: number; name: string }[]; folders: string[]; tmdb_ids: number[]; error: string;
 }
-export const getRadarrTargets = () => j<{ radarrs: RadarrTarget[]; dry_run: boolean }>('/api/franchises/radarr');
+export const getRadarrTargets = (last: boolean) =>
+  j<{ radarrs: RadarrTarget[]; dry_run: boolean; kept?: boolean }>(`/api/franchises/radarr${last ? '?kept=1' : ''}`);
 export const addFilmToRadarr = (body: {
   radarr: string; tmdb_id: number; quality_profile_id: number; folder: string; search: boolean;
 }) => j<{ added: boolean }>('/api/franchises/radarr', {

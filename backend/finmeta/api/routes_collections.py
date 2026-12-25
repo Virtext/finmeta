@@ -26,7 +26,7 @@ from finmeta.engine.collection_presets import (
 from finmeta.engine.net import fetch_bytes
 from finmeta.jellyfin_client.client import JellyfinError
 from finmeta.sources.cache import SqliteCache
-from finmeta.sources.tmdb import cached_details
+from finmeta.sources.tmdb import IMAGE_TTL, cached_collection, cached_details
 
 router = APIRouter(prefix="/api/collection-presets", tags=["collections"])
 
@@ -281,14 +281,41 @@ def set_managed(body: SetManaged, collection_id: str = _ID,
 
 lists_router = APIRouter(prefix="/api", tags=["collections"])
 
+# Missing films keeps the last answer of the media server and of each Radarr. ``?kept=1``
+# returns it (marked ``kept``), so the page opens at once and then asks again without it.
+_KEPT_LIBRARY = "missing-films/library"
+_KEPT_RADARR = "missing-films/radarr/"
+
+
+def _films(parts) -> list:
+    """TMDb's film list of one series, oldest first."""
+    today = date.today().isoformat()
+    return sorted((
+        {"id": p["id"], "title": p.get("title") or "", "release_date": p.get("release_date") or "",
+         "released": "" < (p.get("release_date") or "") <= today} for p in parts or []),
+        key=lambda f: f["release_date"] or "9999")
+
 
 @lists_router.get("/franchises")
-def list_franchises(ctx: AppContext = Depends(get_ctx)) -> dict:
-    """Film series the managed movie libraries have at least one film of. From
-    TMDb answers earlier runs fetched, so it asks TMDb nothing; ``unknown``
-    counts films no recent run has looked up."""
-    cfg = ctx.config
+def list_franchises(kept: bool = False, ctx: AppContext = Depends(get_ctx)) -> dict:
+    """Film series the managed movie libraries have at least one film of, with
+    ``films`` where TMDb's list of the series is cached. Asks TMDb nothing."""
     cache = SqliteCache(ctx.config_dir / "cache.db")
+    out = cache.get(_KEPT_LIBRARY) if kept else None
+    if out:
+        out["kept"] = True
+    else:
+        out = _owned_series(ctx, cache)
+        cache.set(_KEPT_LIBRARY, out, IMAGE_TTL)
+    for s in out["franchises"]:
+        if known := cached_collection(cache, s["id"], ctx.config.language):
+            s["films"] = _films(known.get("parts"))
+    return out
+
+
+def _owned_series(ctx: AppContext, cache: SqliteCache) -> dict:
+    """From TMDb answers earlier runs fetched; ``unknown`` counts films no recent run has looked up."""
+    cfg = ctx.config
     owned = set()
     jf = ctx.make_jellyfin()
     try:
@@ -317,20 +344,27 @@ def list_franchises(ctx: AppContext = Depends(get_ctx)) -> dict:
 
 
 @lists_router.get("/franchises/radarr")  # before /franchises/{collection_id}
-def radarr_targets(ctx: AppContext = Depends(get_ctx)) -> dict:
+def radarr_targets(kept: bool = False, ctx: AppContext = Depends(get_ctx)) -> dict:
     """Each Radarr's quality profiles, root folders and films, for the form on Missing films."""
-    out = []
+    cache = SqliteCache(ctx.config_dir / "cache.db")
+    out, old = [], {}
     for name, radarr in ctx.make_radarrs():
+        if kept and (row := cache.get(_KEPT_RADARR + name)):
+            radarr.close()
+            out.append(row)
+            old = {"kept": True}
+            continue
         row = {"name": name, "profiles": [], "folders": [], "tmdb_ids": [], "error": ""}
         with radarr:
             try:
                 row["profiles"] = radarr.quality_profiles()
                 row["folders"] = [f["path"] for f in radarr.root_folders() if f.get("path")]
                 row["tmdb_ids"] = [m["tmdbId"] for m in radarr.movies() if m["tmdbId"]]
+                cache.set(_KEPT_RADARR + name, row, IMAGE_TTL)
             except Exception as exc:  # one Radarr that is down must not hide the others
                 row["error"] = ctx.redact(f"{name} did not answer as expected: {exc}")
         out.append(row)
-    return {"radarrs": out, "dry_run": ctx.config.dry_run}
+    return {"radarrs": out, "dry_run": ctx.config.dry_run, **old}
 
 
 class AddFilm(BaseModel):
@@ -360,6 +394,10 @@ def add_film(body: AddFilm, ctx: AppContext = Depends(get_ctx)) -> dict:
         except Exception as exc:
             raise HTTPException(status_code=502, detail=ctx.redact(
                 f"Radarr did not add it: {exc}. Radarr's own log says why")) from exc
+        cache = SqliteCache(ctx.config_dir / "cache.db")
+        if row := cache.get(_KEPT_RADARR + body.radarr):
+            row["tmdb_ids"].append(body.tmdb_id)
+            cache.set(_KEPT_RADARR + body.radarr, row, IMAGE_TTL)
         return {"added": True}
     finally:
         for _, r in radarrs:
@@ -374,11 +412,7 @@ def franchise_films(collection_id: int, ctx: AppContext = Depends(get_ctx)) -> d
             parts = tmdb.collection_details(collection_id, language=ctx.config.language).get("parts")
     except Exception as exc:
         raise HTTPException(status_code=502, detail=ctx.redact(f"TMDb error: {exc}")) from exc
-    today = date.today().isoformat()
-    return {"films": sorted((
-        {"id": p["id"], "title": p.get("title") or "", "release_date": p.get("release_date") or "",
-         "released": "" < (p.get("release_date") or "") <= today} for p in parts or []),
-        key=lambda f: f["release_date"] or "9999")}
+    return {"films": _films(parts)}
 
 
 @lists_router.get("/playlists/users")

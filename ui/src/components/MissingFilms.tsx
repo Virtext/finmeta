@@ -7,8 +7,6 @@ import {
 } from '../api';
 import { Badge, Button, Dialog, EmptyState, ErrorState, Select, Skeleton, Table } from '../ui';
 
-interface Row { collection: Franchise; missing: FranchiseFilm[]; }
-
 const films = (n: number) => `${n} ${n === 1 ? 'film' : 'films'}`;
 const outDate = (f: FranchiseFilm) => (f.release_date
   ? new Date(`${f.release_date}T00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
@@ -17,19 +15,20 @@ const outDate = (f: FranchiseFilm) => (f.release_date
 export default function MissingFilms() {
   const [collections, setCollections] = useState<Franchise[] | null>(null);
   const [unknown, setUnknown] = useState(0);
-  const [rows, setRows] = useState<Row[]>([]);
-  const [checked, setChecked] = useState(0);
+  const [listed, setListed] = useState<Record<number, FranchiseFilm[]>>({});  // TMDb's films per collection
+  const [updating, setUpdating] = useState(true);
   const [upcoming, setUpcoming] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   const [radarrs, setRadarrs] = useState<RadarrTarget[] | null>(null);  // null = no answer yet
   const [dryRun, setDryRun] = useState(false);
   const [radarrErr, setRadarrErr] = useState<string | null>(null);
-  const [name, setName] = useState('');
-  const [profile, setProfile] = useState('');
-  const [folder, setFolder] = useState('');
+  const [pickedName, setName] = useState('');
+  const [pickedProfile, setProfile] = useState('');
+  const [pickedFolder, setFolder] = useState('');
   const [search, setSearch] = useState(false);
   const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [added, setAdded] = useState<Set<string>>(new Set());  // "radarr/film", as an answer asked for earlier lacks it
   const [failed, setFailed] = useState<Record<number, string>>({});
   const [confirm, setConfirm] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
@@ -39,43 +38,65 @@ export default function MissingFilms() {
   useEffect(() => {
     live.current = true;
     let mine = true;
-    getRadarrTargets()
-      .then((r) => { if (mine) { setRadarrs(r.radarrs); setDryRun(r.dry_run); choose(r.radarrs[0]); } })
-      .catch((e) => { if (mine) setRadarrErr((e as Error).message); });
+    // Both first show what was kept from last time, then ask again.
+    const askRadarr = async (last: boolean): Promise<void> => {
+      const r = await getRadarrTargets(last);
+      if (!mine) return;
+      setRadarrs(r.radarrs); setDryRun(r.dry_run);
+      if (r.kept) await askRadarr(false);
+    };
+    askRadarr(true).catch((e) => { if (mine) setRadarrErr((e as Error).message); });
     void (async () => {
       try {
-        const r = await getFranchises();
+        const show = (r: Awaited<ReturnType<typeof getFranchises>>) => {
+          setCollections(r.franchises); setUnknown(r.unknown);
+          setListed((m) => ({ ...m, ...Object.fromEntries(r.franchises.flatMap((c) => (c.films ? [[c.id, c.films]] : []))) }));
+        };
+        let r = await getFranchises(true);
         if (!mine) return;
-        setCollections(r.franchises); setUnknown(r.unknown);
-        // One at a time: TMDb limits requests, and answers are kept for a week.
-        for (const c of r.franchises) {
+        show(r);
+        if (r.kept) {
+          r = await getFranchises(false);
+          if (!mine) return;
+          show(r);
+        }
+        // The rest one at a time: TMDb limits requests, and answers are kept for a week.
+        for (const c of r.franchises.filter((x) => !x.films)) {
           const { films: all } = await getFranchiseFilms(c.id);
           if (!mine) return;
-          const missing = all.filter((f) => !c.owned.includes(f.id));
-          if (missing.length) setRows((rs) => [...rs, { collection: c, missing }]);
-          setChecked((n) => n + 1);
+          setListed((m) => ({ ...m, [c.id]: all }));
         }
       } catch (e) {
         if (mine) setErr((e as Error).message);
+      } finally {
+        if (mine) setUpdating(false);
       }
     })();
     return () => { mine = false; live.current = false; };
   }, []);
 
-  function choose(r?: RadarrTarget) {
-    setName(r?.name ?? ''); setProfile(String(r?.profiles[0]?.id ?? '')); setFolder(r?.folders[0] ?? '');
-  }
-
   if (collections === null && !err) return <Skeleton height={120} />;
 
-  const radarr = radarrs?.find((r) => r.name === name);
+  // What was chosen if this Radarr still has it, else its first.
+  const radarr = radarrs?.find((r) => r.name === pickedName) ?? radarrs?.[0];
+  const name = radarr?.name ?? '';
+  const profile = String((radarr?.profiles.find((p) => String(p.id) === pickedProfile) ?? radarr?.profiles[0])?.id ?? '');
+  const folder = (radarr?.folders.includes(pickedFolder) ? pickedFolder : radarr?.folders[0]) ?? '';
   const ready = !!radarr && !radarr.error && !!profile && !!folder;
-  const have = new Set(radarr?.tmdb_ids);
+  const radarrIds = new Set(radarr?.tmdb_ids);
+  const inRadarr = (f: FranchiseFilm) => radarrIds.has(f.id) || added.has(`${name}/${f.id}`);
+  // Counted in TMDb's list of the collection: a film can name a collection whose list lacks it.
+  const rows = (collections ?? []).filter((c) => listed[c.id]).map((c) => {
+    const owned = new Set(c.owned);
+    const missing = listed[c.id].filter((f) => !owned.has(f.id));
+    return { collection: c, missing, have: listed[c.id].length - missing.length };
+  });
+  const checked = rows.length;
   const shown = rows
     .map((r) => ({ ...r, missing: r.missing.filter((f) => upcoming || f.released) }))
     .filter((r) => r.missing.length);
   const later = rows.flatMap((r) => r.missing).filter((f) => !f.released).length;
-  const free = (fs: FranchiseFilm[]) => fs.filter((f) => !have.has(f.id));
+  const free = (fs: FranchiseFilm[]) => fs.filter((f) => !inRadarr(f));
   const all = free(shown.flatMap((r) => r.missing));
   const chosen = all.filter((f) => picked.has(f.id));  // only what is on screen is ever added
   const notOut = chosen.filter((f) => !f.released).length;
@@ -104,7 +125,7 @@ export default function MissingFilms() {
       try {
         await addFilmToRadarr({ radarr: name, tmdb_id: f.id, quality_profile_id: Number(profile), folder, search });
         done += 1;
-        setRadarrs((rs) => rs && rs.map((r) => (r.name === name ? { ...r, tmdb_ids: [...r.tmdb_ids, f.id] } : r)));
+        setAdded((a) => new Set(a).add(`${name}/${f.id}`));
       } catch (e) {
         bad += 1;
         setFailed((x) => ({ ...x, [f.id]: (e as Error).message }));
@@ -135,6 +156,7 @@ export default function MissingFilms() {
         </label>
         <span className="field-hint muted" role="status">
           {checked < total ? `Checked ${checked} of ${total} collections…` : `${total} collections checked`}
+          {checked === total && updating && ' last time, checking again…'}
         </span>
       </div>
       {!radarr && (
@@ -149,7 +171,7 @@ export default function MissingFilms() {
           <div className="run-controls" style={{ alignItems: 'flex-end' }}>
             {radarrs.length > 1 && (
               <Select label="Radarr" value={name} disabled={adding}
-                      onChange={(e) => { setFailed({}); choose(radarrs.find((r) => r.name === e.target.value)); }}
+                      onChange={(e) => { setFailed({}); setName(e.target.value); setProfile(''); setFolder(''); }}
                       options={radarrs.map((r) => ({ value: r.name, label: r.name }))} />
             )}
             <Select label="Quality" value={profile} disabled={adding} onChange={(e) => setProfile(e.target.value)}
@@ -184,7 +206,7 @@ export default function MissingFilms() {
                 ? <label>{tick(free(r.missing), `Select all missing in ${r.collection.name}`)} {r.collection.name}</label>
                 : r.collection.name),
             },
-            { key: 'have', header: 'You have', render: (r) => r.collection.owned.length },
+            { key: 'have', header: 'You have', render: (r) => `${r.have} of ${r.have + r.missing.length}` },
             {
               key: 'missing', header: 'Missing', render: (r) => r.missing.map((f) => (
                 <div key={f.id} style={{ marginBottom: 4 }}>
@@ -192,7 +214,7 @@ export default function MissingFilms() {
                   <a href={`https://www.themoviedb.org/movie/${f.id}`} target="_blank" rel="noreferrer">{f.title}</a>
                   {f.released && <span className="muted"> ({f.release_date.slice(0, 4)})</span>}
                   {!f.released && <>{' '}<Badge tone="warn">Not out yet · {outDate(f)}</Badge></>}
-                  {have.has(f.id) && <>{' '}<Badge tone="ok">In Radarr</Badge></>}
+                  {inRadarr(f) && <>{' '}<Badge tone="ok">In Radarr</Badge></>}
                   {failed[f.id] && <div className="error">{failed[f.id]}</div>}
                 </div>
               )),

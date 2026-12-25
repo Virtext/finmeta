@@ -37,6 +37,28 @@ def test_owned_films_are_grouped_by_series_without_asking_tmdb(ctx_factory, monk
                     "unknown": 1}          # film 5: no run has looked it up yet
 
 
+def test_the_last_answer_and_known_film_lists_come_in_one_request(ctx_factory, monkeypatch):  # noqa: F811
+    ctx = ctx_factory()
+    _seed(ctx, 1, {"id": 7, "name": "Saga"})
+    SqliteCache(ctx.config_dir / "cache.db").set(
+        cache_key("/collection/7", _clean({"language": ctx.config.language})),
+        {"parts": [{"id": 2, "title": "Two", "release_date": "2001-01-01"}]}, 3600)
+    jf = MagicMock()
+    jf.get_library.return_value = SimpleNamespace(item_id="lib")
+    jf.iter_items.return_value = [SimpleNamespace(provider_ids={"Tmdb": "1"})]
+    monkeypatch.setattr(ctx, "make_jellyfin", lambda *a, **k: jf)
+    monkeypatch.setattr(ctx, "make_tmdb", MagicMock(side_effect=AssertionError("asked TMDb")))
+    with _client(ctx) as client:
+        first = client.get("/api/franchises?kept=1").json()
+        assert first["franchises"][0]["films"] == [
+            {"id": 2, "title": "Two", "release_date": "2001-01-01", "released": True}]
+        assert "kept" not in first
+        jf.iter_items.return_value = []  # the library changed
+        assert client.get("/api/franchises?kept=1").json() == {**first, "kept": True}
+        assert client.get("/api/franchises").json() == {"franchises": [], "unknown": 0}
+        assert client.get("/api/franchises?kept=1").json()["franchises"] == []
+
+
 def test_the_films_of_one_series(ctx_factory, monkeypatch):  # noqa: F811
     ctx = ctx_factory()
     tmdb = MagicMock()
@@ -93,6 +115,24 @@ def test_radarr_choices_for_the_form(ctx_factory):  # noqa: F811
         r = client.get("/api/franchises/radarr")
     assert r.status_code == 200 and "refused" in r.json()["radarrs"][0]["error"]
     assert "radarr-secret-key" not in r.text
+
+
+@respx.mock
+def test_radarrs_last_answer_is_kept_and_learns_of_added_films(ctx_factory):  # noqa: F811
+    ctx = _with_radarr(ctx_factory)
+    respx.get(RADARR + "/qualityprofile").mock(return_value=httpx.Response(200, json=[{"id": 4, "name": "HD"}]))
+    respx.get(RADARR + "/rootfolder").mock(return_value=httpx.Response(200, json=[{"id": 1, "path": "/movies"}]))
+    respx.get(RADARR + "/movie", params={"tmdbId": 9}).mock(return_value=httpx.Response(200, json=[]))
+    films = respx.get(RADARR + "/movie").mock(return_value=httpx.Response(200, json=[{"id": 1, "tmdbId": 2}]))
+    respx.post(RADARR + "/movie").mock(return_value=httpx.Response(201, json={"id": 5}))
+    with _client(ctx) as client:
+        assert "kept" not in client.get("/api/franchises/radarr?kept=1").json()  # nothing kept yet: asked
+        client.post("/api/franchises/radarr", json=FILM)
+        films.mock(side_effect=httpx.ConnectError("down"))
+        last = client.get("/api/franchises/radarr?kept=1").json()
+        assert last["kept"] and last["radarrs"][0]["tmdb_ids"] == [2, 9] and not last["radarrs"][0]["error"]
+        assert client.get("/api/franchises/radarr").json()["radarrs"][0]["error"]  # asked: says it is down
+        assert client.get("/api/franchises/radarr?kept=1").json() == last          # and keeps the good answer
 
 
 @respx.mock
