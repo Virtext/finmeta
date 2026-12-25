@@ -9,12 +9,6 @@ export function readSeen(): string | null {
   try { return localStorage.getItem(SEEN_KEY); } catch { return null; }
 }
 
-const ORDER = ['New', 'Improved', 'Fixed'];
-const sectionNames = (v: WhatsNewVersion) => {
-  const k = Object.keys(v.sections);
-  return [...ORDER.filter((n) => k.includes(n)), ...k.filter((n) => !ORDER.includes(n))];
-};
-
 // Tiny **bold** / `code` tokenizer: React elements only, never raw HTML.
 function inline(text: string): React.ReactNode[] {
   return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/).map((t, i) =>
@@ -44,11 +38,11 @@ export function WhatsNewPage(): React.ReactElement {
         <Card key={v.version} style={{ marginBottom: 16 }}>
           <CardHeader title={`v${v.version}`} action={<span className="fm-whatsnew__date">{v.date}</span>} />
           <CardBody>
-            {sectionNames(v).map((name) => (
-              <div key={name} style={{ marginBottom: 10 }}>
+            {Object.keys(v.sections).map((name) => (
+              <div key={name} style={{ marginBottom: 20 }}>
                 <strong>{name}</strong>
-                <ul style={{ margin: '4px 0 0', paddingLeft: 20 }}>
-                  {v.sections[name].map((line, i) => <li key={i} className={line.startsWith('\u21b3 ') ? 'fm-whatsnew__sub' : undefined}>{inline(line)}</li>)}
+                <ul style={{ margin: '6px 0 0', paddingLeft: 20, maxWidth: '75ch', lineHeight: 1.5 }}>
+                  {v.sections[name].map((line, i) => <li key={i} style={{ marginBottom: 6 }} className={line.startsWith('\u21b3 ') ? 'fm-whatsnew__sub' : undefined}>{inline(line)}</li>)}
                 </ul>
               </div>
             ))}
