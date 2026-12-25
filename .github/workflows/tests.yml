@@ -38,9 +38,12 @@ jobs:
         # set -- the same hash-pinned lockfile export the Dockerfile
         # installs from (D4) -- not the CI venv's own dev tooling, whose
         # pip version is not what gets published.
+        # CVE-2026-137940 (Pillow ImageMath, crash on integer division) has no
+        # fixed release as of 2026-12-25 and Finmeta never uses ImageMath, which
+        # tests/test_audit_2026_12_25.py checks. Remove it with the next Pillow.
         run: |
           uv export --frozen --no-dev --no-emit-project --format requirements.txt -o requirements.lock.txt
-          pip-audit -r requirements.lock.txt
+          pip-audit -r requirements.lock.txt --ignore-vuln CVE-2026-137940
       - name: Generate the synthetic test library
         run: python fixture/generate.py
       - name: Fast suite (offline, no live Jellyfin/API calls)

@@ -212,3 +212,9 @@ def test_a_damaged_list_of_managed_collections_stops_nothing(tmp_path, text):
 
 def test_characters_xml_forbids_are_left_out_of_the_nfo():
     assert nfo._text("Line one\x0b\x00\ud800\nÆ 日本 😀") == "Line one\nÆ 日本 😀"
+
+
+def test_nothing_uses_pillows_imagemath():
+    """The reason CI's pip-audit may skip CVE-2026-137940 (see tests.yml)."""
+    backend = Path(__file__).resolve().parents[1] / "backend"
+    assert not [str(f) for f in backend.rglob("*.py") if "ImageMath" in f.read_text(encoding="utf-8")]
